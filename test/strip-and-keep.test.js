@@ -100,8 +100,8 @@ test("Add page: the last Jemmy is kept; the keep 1 switch lists it; Show chips f
   assert.match(under.textContent, /keep 1 · not listed/);
   assert.equal(under.querySelectorAll(".totr-sq--oc, .totr-sq--crime").length, 2);
   assert.doesNotMatch(jemmy.textContent, /Crime tool|List anyway/);
-  // FILL ALL: the Jemmy stays empty, the Paper Weight is filled.
-  [...doc.querySelectorAll("#totr-hlinks button")].find((b) => b.textContent === "FILL ALL").click();
+  // PRICE FILL (0.9.0, was FILL ALL): the Jemmy stays empty, the Paper Weight is filled.
+  [...doc.querySelectorAll("#totr-hlinks button")].find((b) => b.textContent === "PRICE FILL").click();
   await tick(250);
   assert.equal(jemmy.querySelector("input[name='amount']").value, "");
   assert.equal(weight.querySelector("input[name='amount']").value, "4");
@@ -134,30 +134,36 @@ const MANAGE_HTML = `<div><span>Manage your Bazaar</span></div><ul>
   <li class="row___b"><img src="/images/items/10/small.png"><div class="name"><span>Paper Weight</span></div><div class="details"></div><div class="rrp">$310</div><div><input placeholder="Price" class="input-money" value="350"></div></li>
 </ul>`;
 
-test("Manage (0.8.25, 0.8.36): a price that already matches hides Fill; an off price turns the $ red", async () => {
-  const { doc } = page("https://www.torn.com/bazaar.php#/manage", MANAGE_HTML, addAnswer, { gmExtra: [["totr_autofill", false]] });
+test("Manage (0.9.0): no flags without a rule — no Fix button, plain $; under the floor flags at once", async () => {
+  const answer = (body) => {
+    if (body.action === "sell_prices") {
+      return { items: [
+        { itemId: 568, sellAt: 7000, ruleLabel: "Default", uses: ["oc", "crime"], floor: 7200 },
+        { itemId: 10, sellAt: 300, ruleLabel: "Default", uses: ["none"] },
+      ] };
+    }
+    return addAnswer(body);
+  };
+  const { doc } = page("https://www.torn.com/bazaar.php#/manage", MANAGE_HTML, answer);
   await tick(400);
   const [jemmy, weight] = doc.querySelectorAll("li");
   const fillOf = (li) => li.querySelector("[data-totr-fill]");
-  const stateOf = (li) => li.querySelector("[data-totr-state]");
-  assert.ok(fillOf(jemmy).hidden, "$7,000 listed = sell list: no Fill");
-  assert.equal(stateOf(jemmy).textContent, "");
-  assert.ok(!fillOf(weight).hidden, "$350 listed vs $300: Fill shows");
-  assert.equal(stateOf(weight).textContent, "", "0.8.36: no status pill on Manage");
   const dollarOf = (li) => li.querySelector(".totr-dollar");
-  assert.ok(dollarOf(weight).classList.contains("totr-dollar--alert"), "$350 vs $300: the $ is red");
-  assert.match(dollarOf(weight).title, /17% over/);
-  assert.ok(!dollarOf(jemmy).classList.contains("totr-dollar--alert"));
+  assert.ok(fillOf(weight).hidden, "$350 vs a $300 sell list is no longer a flag by itself");
+  assert.ok(!dollarOf(weight).classList.contains("totr-dollar--alert"));
+  assert.equal(weight.querySelector("[data-totr-state]").textContent, "", "0.8.36: no status pill on Manage");
+  // Jemmy $7,000 under its $7,200 floor: flagged at once (no waiting), Fix fills the floor.
+  assert.ok(dollarOf(jemmy).classList.contains("totr-dollar--alert"));
+  assert.match(dollarOf(jemmy).title, /Under your floor/);
+  assert.equal(fillOf(jemmy).textContent, "Fix $7,200");
   // The use squares replace the words on the muted line.
   assert.ok(jemmy.querySelector(".totr-bz-sub .totr-sq--crime"));
   assert.doesNotMatch(jemmy.querySelector(".totr-bz-sub").textContent, /crime tool/);
-  // Filling the Paper Weight makes it match: Fill and the pill go away.
-  fillOf(weight).click();
+  fillOf(jemmy).click();
   await tick(250);
-  assert.equal(weight.querySelector("input").value, "300");
-  assert.ok(fillOf(weight).hidden);
-  assert.equal(stateOf(weight).textContent, "");
-  assert.ok(!dollarOf(weight).classList.contains("totr-dollar--alert"), "fixed: the $ goes back to normal");
+  assert.equal(jemmy.querySelector("input").value, "7200");
+  assert.ok(fillOf(jemmy).hidden);
+  assert.ok(!dollarOf(jemmy).classList.contains("totr-dollar--alert"), "fixed: the $ goes back to normal");
 });
 
 test("Manage $ popup (0.8.36): the issue and its fix, a trader paying more with a profile link and Remove from bazaar — no stray \"null\"", async () => {
@@ -166,15 +172,17 @@ test("Manage $ popup (0.8.36): the issue and its fix, a trader paying more with 
     if (body.action === "price_check") {
       return { buyingNow: { w3bRows: [{ name: "w", playerId: 5, price: 320, isYou: false }], otherBuyers: [{ name: "Masime", playerId: null, price: 340, source: "te" }, { name: "Old", playerId: 9, price: 330, source: "overseer" }] } };
     }
+    if (body.action === "reprice_rules") return { rules: { overPct: 5, minQty: 2, underPct: 10, minGap: 0, waitCheck: false } };
+    if (body.action === "bazaar_listings") return { items: [{ itemId: 10, listings: [{ price: 300, qty: 5 }], fetchedAt: new Date().toISOString() }], pending: [] };
     return addAnswer(body);
   };
-  const { doc } = page("https://www.torn.com/bazaar.php#/manage", html, answer, { gmExtra: [["totr_autofill", false]] });
+  const { doc } = page("https://www.torn.com/bazaar.php#/manage", html, answer);
   await tick(400);
   const weight = doc.querySelectorAll("li")[1];
   weight.querySelector(".totr-dollar").click();
   await tick(50);
   const pop = doc.querySelector(".totr-pick-pop");
-  assert.match(pop.querySelector(".totr-pick-issue").textContent, /Off your sell-list price/);
+  assert.match(pop.querySelector(".totr-pick-issue").textContent, /Too expensive\./);
   const line = pop.querySelector(".totr-pick-trader");
   assert.ok(!line.hidden);
   assert.match(line.textContent, /Masime pays \$340 \(Torn Exchange\) — \$40 more than your sell price/);
@@ -217,8 +225,9 @@ test("0.8.38: only changes in the page itself wake a pass — not the sidebar, c
   dom.window.close();
 });
 
-test("Manage (0.8.56): PRICE FILL fills $1 under the cheapest bazaar when the sell list is over it; UNDO FILL; red box and red $ when over", async () => {
+test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 under the real cheapest; SETTINGS box saves rules", async () => {
   const at = new Date(Date.now() - 10 * 60000).toISOString();
+  const saved = [];
   const answer = (body) => {
     if (body.action === "sell_prices") {
       return { items: [
@@ -226,33 +235,55 @@ test("Manage (0.8.56): PRICE FILL fills $1 under the cheapest bazaar when the se
         { itemId: 10, sellAt: 300, ruleLabel: "Default", uses: ["none"], market: { cheapest: 280, listings: 5, bazaarAverage: 290, capturedAt: at } },
       ] };
     }
+    if (body.action === "reprice_rules") {
+      if (body.rules) saved.push(body.rules);
+      return { rules: body.rules || { overPct: 5, minQty: 2, underPct: 10, minGap: 0, waitCheck: false } };
+    }
+    if (body.action === "bazaar_listings") {
+      return { items: [
+        // Jemmy $7,000: real cheapest $7,100 → fine.
+        { itemId: 568, listings: [{ price: 7100, qty: 4 }], fetchedAt: at },
+        // Weight $350: a 1-unit seller at $200 is ignored; the real one ($300, qty 3) → $299.
+        { itemId: 10, listings: [{ price: 200, qty: 1 }, { price: 300, qty: 3 }], fetchedAt: at },
+      ], pending: [] };
+    }
     return { items: [], watched: [], deals: [] };
   };
   const { doc } = page("https://www.torn.com/bazaar.php#/manage", MANAGE_HTML, answer);
-  await tick(400);
+  await tick(500);
   const [jemmy, weight] = doc.querySelectorAll("li");
   const input = (li) => li.querySelector("input");
   const btn = (re) => [...doc.querySelectorAll("#totr-hlinks button")].find((b) => re.test(b.textContent));
-  assert.equal(input(weight).value, "350", "nothing is filled until the button is pressed");
-  // $350 is over the $280 cheapest: red box and red $.
+  assert.ok(!btn(/PRICE FILL/), "no PRICE FILL on Manage");
   assert.equal(input(weight).dataset.totrPrice, "over");
-  assert.match(input(weight).title, /probably won't sell/);
   assert.ok(weight.querySelector(".totr-dollar").classList.contains("totr-dollar--alert"));
+  assert.ok(!jemmy.querySelector(".totr-dollar").classList.contains("totr-dollar--alert"));
+  assert.ok(jemmy.querySelector("[data-totr-fill]").hidden, "nothing to fix: no button");
+  const fix = weight.querySelector("[data-totr-fill]");
+  assert.equal(fix.hidden, false);
+  assert.equal(fix.textContent, "Fix $299");
   weight.querySelector(".totr-dollar").click();
   await tick(50);
-  assert.match(doc.querySelector(".totr-pick-pop").textContent, /\$1 under the cheapest bazaar/);
+  assert.match(doc.querySelector(".totr-pick-pop .totr-pick-issue").textContent, /Too expensive\..*cheapest bazaar with 2\+ in stock \(\$300, 3 there\)/);
   doc.querySelector(".totr-pick-x").click();
-  btn(/PRICE FILL 1/).click();
+  btn(/FIX 1 OFF TARGET/).click();
   await tick(250);
-  assert.equal(input(weight).value, "279", "$1 under the cheapest, not the $300 sell list");
-  assert.equal(input(weight).dataset.totrPrice, "filled", "green: filled and no longer over");
-  assert.ok(!weight.querySelector(".totr-dollar").classList.contains("totr-dollar--alert"));
-  assert.equal(input(jemmy).value, "7000", "already right: untouched");
-  assert.ok(btn(/ALL ON TARGET/), "nothing left for FIX: PRICE FILL and FIX agree");
-  btn(/UNDO FILL 1/).click();
-  await tick(250);
-  assert.equal(input(weight).value, "350", "undo puts the old price back");
-  assert.ok(!btn(/UNDO FILL/));
+  assert.equal(input(weight).value, "299");
+  assert.ok(btn(/ALL ON TARGET/));
+  assert.equal(input(weight).dataset.totrPrice, undefined);
+  // SETTINGS opens the rules box; Restore Default Settings fills the defaults; Save sends them.
+  btn(/SETTINGS/).click();
+  await tick(50);
+  const box = doc.querySelector(".totr-rules");
+  assert.ok(box);
+  assert.ok(box.querySelector('a[href$="/trading/bazaar"]'));
+  const nums = box.querySelectorAll(".totr-rules-num");
+  assert.equal(nums[3].value, "0");
+  [...box.querySelectorAll("button")].find((b) => /Restore Default Settings/.test(b.textContent)).click();
+  assert.equal(nums[3].value, "100");
+  box.querySelector(".totr-rules-save").click();
+  await tick(100);
+  assert.deepEqual(saved, [{ overPct: 5, minQty: 2, underPct: 10, minGap: 100, waitCheck: true }]);
 });
 
 test("Manage (0.8.55): Torn's Undo changes puts back prices the script typed; Save Changes is the new baseline", async () => {
@@ -262,14 +293,16 @@ test("Manage (0.8.55): Torn's Undo changes puts back prices the script typed; Sa
   const weight = doc.querySelectorAll("li")[1];
   const input = weight.querySelector("input");
   const btn = (re) => [...doc.querySelectorAll("#totr-hlinks button")].find((b) => re.test(b.textContent));
-  btn(/PRICE FILL 1/).click();
+  weight.querySelector("[data-totr-fill]").hidden = false;
+  weight.querySelector("[data-totr-fill]").dataset.target = "300";
+  weight.querySelector("[data-totr-fill]").click();
   await tick(250);
   assert.equal(input.value, "300");
   doc.querySelector(".undo").click();
   await tick(250);
   assert.equal(input.value, "350", "Torn's Undo changes restored the saved price");
-  assert.ok(!btn(/UNDO FILL/));
-  btn(/PRICE FILL 1/).click();
+  weight.querySelector("[data-totr-fill]").dataset.target = "300";
+  weight.querySelector("[data-totr-fill]").click();
   await tick(250);
   doc.querySelector("button.save").click();
   await tick(150);

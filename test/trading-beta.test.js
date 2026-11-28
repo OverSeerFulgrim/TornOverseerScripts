@@ -997,62 +997,49 @@ test("0.8.50: chip tooltips name the market value Overseer priced against (Your 
   assert.match(tr.stripPctLook(-15, 90, null, now, "te_mv").title, /^85% of TE's market value: at or under your deal line/);
 });
 
-test("0.8.51 overCheapest: red box only when over the trusted cheapest bazaar", () => {
-  const now = Date.parse("2026-11-28T08:00:00Z");
-  const mk = (cheapest, extra = {}) => ({ cheapest, listings: 5, bazaarAverage: cheapest, capturedAt: new Date(now - 10 * 60000).toISOString(), ...extra });
-  assert.ok(tr.overCheapest(97999 + 1, mk(97999), now));
-  assert.equal(tr.overCheapest(97999, mk(97999), now), null);
-  assert.equal(tr.overCheapest(90000, mk(97999), now), null);
-  assert.equal(tr.overCheapest(500, mk(400, { capturedAt: new Date(now - 4 * 3600000).toISOString() }), now), null, "stale market: no verdict");
-  assert.equal(tr.overCheapest(500, mk(1, { listings: 30, bazaarAverage: 400 }), now), null, "display listing set aside");
-  assert.equal(tr.overCheapest(500, null, now), null);
-  assert.equal(tr.overCheapest(null, mk(400), now), null);
+
+test("0.9.0 repriceVerdict: floor, too expensive vs a REAL bazaar, too cheap vs any, gaps, floor-held", () => {
+  const R = { overPct: 5, minQty: 2, underPct: 10, minGap: 100, waitCheck: true };
+  const L = (...pq) => pq.map(([price, qty]) => ({ price, qty }));
+  // Under the floor: always, FIX to the floor.
+  assert.equal(tr.repriceVerdict(900, { floor: 1000 }, null, R).kind, "floor");
+  assert.equal(tr.repriceVerdict(900, { floor: 1000 }, null, R).target, 1000);
+  // A 1-unit undercutter 15% under is ignored; the real (qty 3) one 2% under isn't over 5%.
+  assert.equal(tr.repriceVerdict(10000, {}, L([8500, 1], [9800, 3]), R), null);
+  // Over the real one by 10% → $1 under it.
+  const over = tr.repriceVerdict(10800, {}, L([8500, 1], [9800, 3]), R);
+  assert.equal(over.kind, "over"); assert.equal(over.target, 9799); assert.equal(over.stuck, false);
+  // Floor holds it up: stuck, nothing to fill.
+  const held = tr.repriceVerdict(10800, { floor: 10800 }, L([9800, 3]), R);
+  assert.equal(held.stuck, true); assert.equal(held.target, null);
+  // Too cheap vs any bazaar, even qty 1.
+  const cheap = tr.repriceVerdict(8000, {}, L([9500, 1], [9800, 3]), R);
+  assert.equal(cheap.kind, "under"); assert.equal(cheap.target, 9499);
+  // Gaps under $100 never flag ($350 item, 20% over the real one = $70).
+  assert.equal(tr.repriceVerdict(420, {}, L([350, 5]), R), null);
+  // No listings yet: only the floor can flag.
+  assert.equal(tr.repriceVerdict(420, {}, null, R), null);
+  // Rules from storage are clamped / defaulted field by field.
+  assert.deepEqual(tr.repriceRulesOf({ overPct: 500, minQty: "3" }), { overPct: 5, minQty: 3, underPct: 10, minGap: 100, waitCheck: true });
 });
 
-test("0.8.51 autoFillPicks: fresh, shown, not typed yet, once per visit", () => {
-  const base = { shown: true, fresh: true, listed: 100, sellAt: 120 };
-  const rows = [
-    { ...base, itemId: 1 },
-    { ...base, itemId: 2, listed: 120 },
-    { ...base, itemId: 3, fresh: false },
-    { ...base, itemId: 4, shown: false },
-    { ...base, itemId: 5, sellAt: null },
-    { ...base, itemId: 6 },
-    { ...base, itemId: 7, listed: null },
-  ];
-  assert.deepEqual(tr.autoFillPicks(rows, new Map([[6, {}]])), [1, 7]);
-});
-
-test("0.8.53 fixTarget: $1 under the cheapest when over it, never under the floor, never a no-op", () => {
-  const now = Date.parse("2026-11-28T10:00:00Z");
-  const mk = (cheapest) => ({ cheapest, listings: 5, bazaarAverage: cheapest, capturedAt: new Date(now - 10 * 60000).toISOString() });
-  // Bank Statement: listed $17,156, cheapest $17,000 → $16,999.
-  assert.deepEqual(tr.fixTarget(17156, { sellAt: 17156, floor: 16900 }, mk(17000), now, false), { price: 16999, stuck: false });
-  // Opium: the floor is the listed price → nothing to do, held by the floor.
-  assert.deepEqual(tr.fixTarget(26023, { sellAt: 26023, floor: 26023 }, mk(25338), now, true), { price: null, stuck: true });
-  // Floor between the cheapest and the listed price → down to the floor.
-  assert.deepEqual(tr.fixTarget(26500, { sellAt: 26023, floor: 26023 }, mk(25338), now, true), { price: 26023, stuck: false });
-  // Not over, not off → nothing.
-  assert.deepEqual(tr.fixTarget(25000, { sellAt: 25000 }, mk(25338), now, false), { price: null, stuck: false });
-  // Off (under the sell list), no fresh market → the sell-list price.
-  assert.deepEqual(tr.fixTarget(20000, { sellAt: 25000 }, null, now, true), { price: 25000, stuck: false });
-});
-
-test("0.8.56 bestPrice: sell list, or $1 under the cheapest bazaar, never under the floor, never undercut yourself", () => {
-  const now = Date.parse("2026-11-28T19:00:00Z");
-  const mk = (cheapest) => ({ cheapest, listings: 5, bazaarAverage: cheapest, capturedAt: new Date(now - 10 * 60000).toISOString() });
-  // Toner: sell list $333, cheapest $300 (someone else) → $299.
-  assert.deepEqual(tr.bestPrice({ sellAt: 333, floor: 0 }, mk(300), now, 327), { price: 299, listPrice: 333, under: true, stuck: false });
-  // Thermite: sell list $94,337, cheapest $91,000, floor $91,800 → held at the floor.
-  assert.deepEqual(tr.bestPrice({ sellAt: 94337, floor: 91800 }, mk(91000), now, 97998), { price: 91800, listPrice: 94337, under: true, stuck: true });
-  // Under the cheapest already: the sell list.
-  assert.deepEqual(tr.bestPrice({ sellAt: 14998 }, mk(15200), now, 14849), { price: 14998, listPrice: 14998, under: false, stuck: false });
-  // You ARE the cheapest ($300 saved, cheapest $300): keep $300, don't undercut yourself.
-  assert.deepEqual(tr.bestPrice({ sellAt: 333 }, mk(300), now, 300), { price: 300, listPrice: 333, under: true, stuck: false });
-  // ...but a lower sell list still wins.
-  assert.equal(tr.bestPrice({ sellAt: 280 }, mk(300), now, 300).price, 280);
-  // No market: the sell list.
-  assert.equal(tr.bestPrice({ sellAt: 333 }, null, now, 327).price, 333);
-  const it = tr.withBestPrice({ itemId: 1, sellAt: 333, market: mk(300) }, now, 327);
-  assert.equal(it.sellAt, 299); assert.equal(it.listSellAt, 333);
+test("0.9.0 waitGate: a new flag waits one check; floor never waits; cleared when fine", () => {
+  const seen = {};
+  const v = { kind: "over", off: true, target: 9799 };
+  const t0 = 1_000_000;
+  let g = tr.waitGate(seen, 5, v, t0, true);
+  assert.equal(g.verdict.waiting, true); assert.equal(g.verdict.off, false); assert.equal(g.changed, true);
+  g = tr.waitGate(seen, 5, v, t0 + tr.FLAG_WAIT_MS - 1, true);
+  assert.equal(g.verdict.waiting, true); assert.equal(g.changed, false);
+  g = tr.waitGate(seen, 5, v, t0 + tr.FLAG_WAIT_MS, true);
+  assert.equal(g.verdict.off, true); assert.ok(!g.verdict.waiting);
+  // Kind changes → starts again.
+  g = tr.waitGate(seen, 5, { kind: "under", off: true, target: 1 }, t0 + tr.FLAG_WAIT_MS, true);
+  assert.equal(g.verdict.waiting, true);
+  // Fine → forgotten.
+  g = tr.waitGate(seen, 5, null, t0, true);
+  assert.equal(seen[5], undefined); assert.equal(g.changed, true);
+  // Floor and waitCheck off: immediate.
+  assert.equal(tr.waitGate({}, 6, { kind: "floor", off: true }, t0, true).verdict.off, true);
+  assert.equal(tr.waitGate({}, 7, v, t0, false).verdict.off, true);
 });

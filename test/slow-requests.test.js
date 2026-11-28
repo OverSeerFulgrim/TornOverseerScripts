@@ -113,9 +113,10 @@ test("a lost read is asked again at once (10 s, then 20 s), pinned to us-west-2"
   assert.ok(calls.every((c) => c.region === "us-west-2"), "every Overseer call carries x-region");
 });
 
-const MANAGE_URL = "https://www.torn.com/bazaar.php#/manage";
-const MANAGE_HTML = `<div><span>Manage your Bazaar</span></div><ul>
-  <li class="row___a"><img src="/images/items/568/small.png"><span class="name-wrap">Jemmy x 3</span><input placeholder="Price" class="input-money"></li>
+// 0.9.0: the sell-list Fill lives on Add (Manage's row button is FIX, by the reprice rules).
+const MANAGE_URL = "https://www.torn.com/bazaar.php#/add";
+const MANAGE_HTML = `<div><span>Add items to your Bazaar</span></div><ul>
+  <li class="row___a"><img src="/images/items/568/small.png"><span class="name-wrap">Jemmy x 3</span><input name="amount"><input placeholder="Price" class="input-money"></li>
 </ul>`;
 function manageAnswer(body) {
   if (body.action === "sell_prices") return { items: [{ itemId: 568, sellAt: 7000, ruleLabel: "Default", uses: [] }] };
@@ -146,7 +147,7 @@ test("bazaar: cached prices over 10 minutes old are shown but never typed", asyn
   assert.ok(fill);
   assert.equal(fill.disabled, true);
   assert.match(fill.title, /Too old to fill/);
-  // FIX N OFF TARGET goes through the same guard.
+  // PRICE FILL goes through the same guard.
   const input = doc.querySelector("li input.input-money");
   for (const b of doc.querySelectorAll("#totr-hlinks button")) b.click();
   await tick(250);

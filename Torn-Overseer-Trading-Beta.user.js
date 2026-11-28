@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.8.56
+// @version      0.9.0
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -82,6 +82,8 @@
     keepOff: "totr_keep_off", // 0.8.25: item ids whose "keep 1" is switched off (Fill lists them all)
     quoteCache: "totr_quote_cache", // 0.8.40: light quotes (market value, your buy price, stock) for 5 minutes
     imLowCache: "totr_im_low_cache", // 0.8.40: item-market lows read with your key, for 30 minutes
+    repriceRules: "totr_reprice_rules", // 0.9.0: last reprice rules the site answered (offline fallback)
+    flagSeen: "totr_flag_seen", // 0.9.0: itemId → { kind, since } for "wait one check"
   };
   const SECRET_KEYS = new Set([STORE.tornKey, STORE.sessionToken]);
 
@@ -436,78 +438,80 @@
   }
 
   /**
-   * 0.8.51: Manage — a listed price over the cheapest other bazaar gets a red box: it probably
-   * won't sell. The cheapest is vsCheapest's trusted one (fresh, not a $1 / display listing, a
-   * one-day dip compared with the week). Null when it isn't over, or the market isn't known.
+   * 0.9.0 reprice rules (decided with Fulgrim 2026-11-28; trader-script `reprice_rules`, edited in
+   * the SETTINGS box). Manage flags a listed price for FIX only when one of these says so:
+   *   floor  — under your floor (what you paid + your %): always.
+   *   over   — Too expensive: more than overPct % over the cheapest REAL bazaar, one holding at
+   *            least minQty of the item (20 listings of 1 each don't count). FIX: $1 under it.
+   *   under  — Too cheap: more than underPct % under the cheapest other bazaar, any quantity.
+   *            FIX: $1 under it.
+   * Gaps under minGap dollars never flag, FIX never goes under the floor (`stuck` when the floor
+   * is what holds a too-expensive price up), and with waitCheck a flag shows only when it is
+   * still there at the next bazaar check (waitGate). Replaces the hard-coded 10% / any-amount-over
+   * rules of 0.8.44–0.8.56, which turned most rows red over small hourly moves.
    */
-  function overCheapest(listed, market, nowMs) {
-    if (!(Number(listed) > 0)) return null;
-    const vs = vsCheapest(listed, market, nowMs);
-    if (vs.gapPct == null || !(vs.gapPct > 0)) return null;
-    return { gapPct: vs.gapPct, ref: Math.round(Number(listed) / (1 + vs.gapPct / 100)), title: `More than other bazaars, so it probably won't sell — ${vs.title}` };
+  const REPRICE_DEFAULTS = Object.freeze({ overPct: 5, minQty: 2, underPct: 10, minGap: 100, waitCheck: true });
+  function repriceRulesOf(raw) {
+    const o = raw && typeof raw === "object" ? raw : {};
+    const num = (v, lo, hi, d) => { const n = Number(v); return v !== "" && v != null && Number.isFinite(n) && n >= lo && n <= hi ? n : d; };
+    return {
+      overPct: num(o.overPct, 0, 100, REPRICE_DEFAULTS.overPct),
+      minQty: Math.round(num(o.minQty, 1, 1000, REPRICE_DEFAULTS.minQty)),
+      underPct: num(o.underPct, 0, 100, REPRICE_DEFAULTS.underPct),
+      minGap: Math.round(num(o.minGap, 0, 1e9, REPRICE_DEFAULTS.minGap)),
+      waitCheck: typeof o.waitCheck === "boolean" ? o.waitCheck : REPRICE_DEFAULTS.waitCheck,
+    };
   }
-  /**
-   * 0.8.56: the price Manage fills — your sell-list price, unless that's over the cheapest other
-   * bazaar, then $1 under it, never under your floor. 0.8.52–55 filled the sell-list price and
-   * FIX then took red rows under the cheapest, so PRICE FILL and FIX undid each other. If your
-   * own saved listing already is the cheapest (TornW3B's cheapest includes you), it is never
-   * undercut — no chasing yourself down $1 an hour; the price stays where it is unless the sell
-   * list is lower. Returns { price, listPrice, under (undercut), stuck (the floor holds it over) }.
-   */
-  function bestPrice(s, market, nowMs, saved) {
-    if (!s || !(Number(s.sellAt) > 0)) return null;
-    const listPrice = Math.round(Number(s.sellAt));
-    const floor = s.floor != null ? Math.round(Number(s.floor)) : null;
-    const cheapest = market && Number(market.cheapest) > 0 ? Number(market.cheapest) : null;
-    if (Number(saved) > 0 && cheapest != null && Math.round(Number(saved)) === Math.round(cheapest)) {
-      const price = Math.max(Math.min(listPrice, Number(saved)), floor || 1);
-      return { price, listPrice, under: price !== listPrice, stuck: false };
+  function repriceVerdict(listed, s, listings, rules) {
+    listed = Number(listed);
+    if (!(listed > 0)) return null;
+    const R = repriceRulesOf(rules);
+    const floor = s && s.floor != null && Number(s.floor) > 0 ? Math.round(Number(s.floor)) : null;
+    if (floor != null && listed < floor) {
+      return { kind: "floor", off: true, cls: "low", target: floor, stuck: false, hint: `Under your floor (${fmtMoney(floor)}: what you paid + your %)` };
     }
-    const over = overCheapest(listPrice, market, nowMs);
-    if (!over) return { price: listPrice, listPrice, under: false, stuck: false };
-    let price = over.ref - 1, stuck = false;
-    if (floor != null && price < floor) { price = floor; stuck = true; }
-    price = Math.max(1, Math.min(price, listPrice));
-    return { price, listPrice, under: price !== listPrice, stuck };
-  }
-  /** 0.8.56: a sell_prices item with Manage's best price as sellAt (the list price kept in listSellAt). */
-  function withBestPrice(it, nowMs, saved) {
-    const b = bestPrice(it, it && it.market, nowMs, saved);
-    if (!b || !b.under) return it;
-    return { ...it, sellAt: b.price, listSellAt: b.listPrice, underCheapest: true };
-  }
-  /**
-   * 0.8.53: what FIX types into a red row ({ price }), or price null when nothing can be done.
-   * Over the cheapest other bazaar → $1 under it; otherwise off target → fixPrice. Never under the
-   * floor, never the price already listed: 0.8.52 counted a row held at its floor (Opium) in
-   * FIX N and the click silently did nothing. `stuck` says the floor is what stops it.
-   */
-  function fixTarget(listed, s, market, nowMs, off) {
-    const none = { price: null, stuck: false };
-    if (!s || !(Number(listed) > 0)) return none;
-    const over = overCheapest(listed, market, nowMs);
-    let price = over ? over.ref - 1 : off ? fixPrice(s, market, nowMs) : null;
-    if (price == null) return none;
-    let stuck = false;
-    if (s.floor != null && price < Number(s.floor)) { price = Number(s.floor); stuck = true; }
-    price = Math.max(1, Math.round(price));
-    if (price === Number(listed) || (over && price > Number(listed))) return { price: null, stuck };
-    return { price, stuck: false };
-  }
-  /**
-   * 0.8.52: which Manage rows PRICE FILL types into: rows on screen with a FRESH sell-list price
-   * (never a cached one) that isn't typed yet. `done` holds items already filled this visit (their
-   * undo is kept), so pressing it again leaves a price you changed by hand afterwards alone. Not
-   * selling rows have no sell-list price and are never picked. `rows` are { itemId, shown, listed, sellAt, fresh }.
-   */
-  function autoFillPicks(rows, done) {
-    const out = [];
-    for (const r of rows) {
-      if (!r.itemId || done.has(r.itemId) || !r.shown || !r.fresh || !(Number(r.sellAt) > 0)) continue;
-      if (priceMatches(r.listed, r.sellAt)) continue;
-      out.push(r.itemId);
+    const others = (Array.isArray(listings) ? listings : []).filter((l) => l && Number(l.price) > 0).slice().sort((a, b) => a.price - b.price);
+    const pct = (n) => `${Math.round(n)}%`;
+    const real = others.find((l) => Number(l.qty) >= R.minQty) || null;
+    if (real) {
+      const gap = listed - real.price;
+      if (gap > 0 && gap >= R.minGap && (gap / real.price) * 100 > R.overPct) {
+        let target = Math.round(real.price - 1);
+        if (floor != null && target < floor) target = floor;
+        const stuck = target >= listed;
+        return {
+          kind: "over", off: true, cls: "warn", target: stuck ? null : Math.max(1, target), stuck, ref: real.price,
+          hint: `Too expensive: ${pct((gap / real.price) * 100)} over the cheapest bazaar with ${R.minQty}+ in stock (${fmtMoney(real.price)}, ${real.qty} there)`
+            + (stuck ? `, and your floor (${fmtMoney(floor)}) won't let it go lower` : ""),
+        };
+      }
     }
-    return out;
+    const any = others[0] || null;
+    if (any) {
+      const gap = any.price - listed;
+      if (gap > 0 && gap >= R.minGap && (gap / any.price) * 100 > R.underPct) {
+        return {
+          kind: "under", off: true, cls: "info", target: Math.round(any.price - 1), stuck: false, ref: any.price,
+          hint: `Too cheap: ${pct((gap / any.price) * 100)} under the cheapest other bazaar (${fmtMoney(any.price)}, ${any.qty} there)`,
+        };
+      }
+    }
+    return null;
+  }
+  /**
+   * 0.9.0 "wait one check": a too-expensive / too-cheap flag first seen now is held back (waiting)
+   * until it has lasted FLAG_WAIT_MS — the next bazaar read — so a seller who undercuts and sells
+   * out never makes you reprice. Floor flags are never held. `seen` (itemId → { kind, since }) is
+   * changed in place; returns the verdict, with waiting: true while held, and whether seen changed.
+   */
+  const FLAG_WAIT_MS = 30 * 60_000;
+  function waitGate(seen, itemId, verdict, nowMs, waitCheck) {
+    const prev = seen[itemId];
+    if (!verdict || verdict.kind === "floor") { if (prev) { delete seen[itemId]; return { verdict, changed: true }; } return { verdict, changed: false }; }
+    let changed = false;
+    if (!prev || prev.kind !== verdict.kind) { seen[itemId] = { kind: verdict.kind, since: nowMs }; changed = true; }
+    if (!waitCheck || nowMs - seen[itemId].since >= FLAG_WAIT_MS) return { verdict, changed };
+    return { verdict: { ...verdict, off: false, waiting: true }, changed };
   }
 
   /**
@@ -1900,6 +1904,16 @@
   .totr-dealchip{position:absolute;top:4px;left:4px;z-index:2;font:700 10px/1.5 system-ui,sans-serif;color:#cfe0ff;background:#16263f;border:1px solid #4c8dff;border-radius:4px;padding:0 5px;pointer-events:none;white-space:nowrap}.totr-hlink:disabled{color:#777;cursor:default}
   .totr-bzline{font:12px system-ui,sans-serif;color:#9aa7b8;margin:6px 0}
   .totr-pick-pop{position:absolute;z-index:99999;width:380px;margin:0;box-shadow:0 18px 44px rgba(0,0,0,.65)}
+  .totr-rules{width:420px}
+  .totr-rules-body{display:flex;flex-direction:column;gap:10px;padding:12px 14px}
+  .totr-rules-body p{margin:0}
+  .totr-rules-card{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid #2c3546;border-radius:8px;background:#1c2230}
+  .totr-rules-over{color:#ff8a80}.totr-rules-under{color:#8ec5ff}
+  .totr-rules-line{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:13px}
+  .totr-rules-num{height:28px;box-sizing:border-box;border:1px solid #3a475b;border-radius:5px;background:#0d1118;color:#fff;text-align:center;font:13px system-ui,sans-serif}
+  .totr-rules-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .totr-rules-foot a{margin-right:auto}
+  .totr-rules-msg{padding:0 14px 10px;font-size:12px}
   .totr-pick-head{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #232c3a}
   .totr-pick-head strong{flex:1;font-size:15px}
   .totr-pick-x{font:700 13px system-ui,sans-serif;color:#c9d2de;background:transparent;border:0;width:28px;height:28px;cursor:pointer}
@@ -1910,6 +1924,7 @@
   .totr-pick-trader{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 12px 0;padding:8px 10px;border-radius:7px;border:1px solid #2f6b4f;background:#0f2a1f;font-size:12px;color:#c9d2de}.totr-pick-trader strong{color:#5fe0a6}.totr-pick-trader[hidden]{display:none}
   input[data-totr-price="filled"]{border-color:#7cb342!important;box-shadow:0 0 0 1px #7cb342!important}
   input[data-totr-price="over"]{border-color:#e23b3b!important;box-shadow:0 0 0 1px #e23b3b!important;color:#ff8a80!important}
+  input[data-totr-price="under"]{border-color:#4a9fe8!important;box-shadow:0 0 0 1px #4a9fe8!important;color:#8ec5ff!important}
   .totr-dollar--alert{color:#fff;background:#b3261e;border-color:#e23b3b;box-shadow:0 0 0 1px #e23b3b}
   .totr-pick-issue{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 12px 0;padding:8px 10px;border-radius:7px;border:1px solid #7a3a35;background:#2a1215;font-size:12px;color:#e6ebf2}.totr-pick-issue strong{color:#ff8a80}
   .totr-pick-issue--fine{border-color:#2f4f7a;background:#101a2b}.totr-pick-issue--fine strong{color:#8ab8ff}
@@ -2618,8 +2633,13 @@
 
     /** Manage only: how the listed price sits against the sell-list price. */
     function stateFor(r, s) {
-      // 0.8.45: one rule, shared with the tests (manageVerdict).
-      return manageVerdict(listedPrice(r.price), s, s && s.market, Date.now());
+      // 0.9.0: Manage flags by your reprice rules (repriceVerdict + waitGate). Until a row's
+      // listings arrive only the floor can flag it.
+      const l = listingsById.get(r.itemId);
+      const v = repriceVerdict(listedPrice(r.price), s, l ? l.listings : null, rules);
+      const g = waitGate(flagSeen, r.itemId, v, Date.now(), rules.waitCheck);
+      if (g.changed) saveFlagSeen();
+      return g.verdict;
     }
 
 
@@ -2683,7 +2703,8 @@
         const cachedTitle = isCached(s) ? `Last loaded ${agoText(Date.now() - s.cachedAt)} — Overseer didn't answer just now. ` : "";
         box.append(el("button", {
           class: "totr-mini" + (s.heldAtFloor ? " totr-mini--floor" : "") + (isCached(s) ? " totr-mini--cached" : ""), type: "button", disabled: stale, "data-totr-fill": "1",
-          title: stale ? `${cachedTitle}Too old to fill — waiting for fresh prices.` : cachedTitle + (s.ruleLabel || ""), onclick: () => fillRow(r),
+          title: stale ? `${cachedTitle}Too old to fill — waiting for fresh prices.` : cachedTitle + (s.ruleLabel || ""),
+          onclick: (e) => { const t = manage ? Number(e.currentTarget.dataset.target) : NaN; if (manage) { if (t > 0) fillRow(r, t); } else fillRow(r); },
         }, `Fill ${fmtMoney(s.sellAt)}`));
         // WO-53 MC-3: the same "vs cheapest" pill as the site's Bazaar tab, beside Fill (Add page).
         const vs = vsCheapest(s.sellAt, s.market, Date.now());
@@ -2747,34 +2768,51 @@
       refresh(r);
     }
 
-    // 0.8.52: PRICE FILL on Manage (a button — 0.8.51 filled on open, which read as a setting).
-    // itemId → { before (listed price or null), price typed, undone }.
-    const autoFilled = new Map();
-    function autoFill(list) {
-      const now = Date.now();
-      const picks = autoFillPicks(list.map((r) => {
-        const s = sell.get(r.itemId);
-        return { itemId: r.itemId, shown: shownRow(r), listed: listedPrice(r.price), sellAt: s ? s.sellAt : null, fresh: !!s && !isCached(s) && canFillFrom(s, now) };
-      }), autoFilled);
-      for (const id of picks) {
-        const r = list.find((x) => x.itemId === id);
-        const s = sell.get(id);
-        if (!r || !s) continue;
-        autoFilled.set(id, { before: listedPrice(r.price), price: Math.round(s.sellAt), undone: false });
-        fillRow(r);
-      }
+    // 0.9.0: Manage's listings (other sellers per item, cheapest first) and reprice rules.
+    const listingsById = new Map(); // itemId → { listings: [{ price, qty }], at }
+    let listingsPending = false, listingsRetry = 0;
+    let rules = repriceRulesOf(gmGet(STORE.repriceRules, null));
+    let rulesLoaded = false;
+    const flagSeen = (() => { const o = gmGet(STORE.flagSeen, {}); return o && typeof o === "object" ? o : {}; })();
+    let flagSaveTimer = null;
+    function saveFlagSeen() {
+      if (flagSaveTimer) return;
+      flagSaveTimer = setTimeout(() => {
+        flagSaveTimer = null;
+        const cutoff = Date.now() - 3 * 86400_000;
+        for (const k of Object.keys(flagSeen)) if (!(flagSeen[k] && flagSeen[k].since > cutoff)) delete flagSeen[k];
+        gmSet(STORE.flagSeen, flagSeen);
+      }, 500);
     }
-    function undoAutoFill() {
-      for (const r of rows()) {
-        const a = autoFilled.get(r.itemId);
-        if (!a || a.undone || listedPrice(r.price) !== a.price) continue;
-        if (a.before != null) setNativeValue(r.price, a.before); else clearNativeValue(r.price);
-        a.undone = true;
-        refresh(r);
+    async function loadRules() {
+      if (rulesLoaded) return;
+      rulesLoaded = true;
+      try {
+        const res = await callTrader("reprice_rules", {});
+        if (res && res.rules) { rules = repriceRulesOf(res.rules); gmSet(STORE.repriceRules, rules); }
+      } catch { rulesLoaded = false; }
+    }
+    async function loadListings(ids) {
+      if (listingsPending || Date.now() < listingsRetry) return;
+      const want = ids.filter((id) => { const l = listingsById.get(id); return !l || Date.now() - l.at > FLAG_WAIT_MS; });
+      if (!want.length) return;
+      listingsPending = true;
+      try {
+        const res = await callTrader("bazaar_listings", { itemIds: want.slice(0, 120) });
+        for (const it of (res && res.items) || []) listingsById.set(it.itemId, { listings: it.listings || [], at: Date.parse(it.fetchedAt) || Date.now() });
+        if (res && Array.isArray(res.pending) && res.pending.length) {
+          listingsRetry = Date.now() + 15_000;
+          if (IS_BROWSER) setTimeout(() => { run().catch(() => {}); }, 15_050);
+        }
+      } catch {
+        listingsRetry = Date.now() + 60_000;
+      } finally {
+        listingsPending = false;
       }
+      for (const r of rows()) refresh(r);
       headerLinks(rows());
     }
-    const undoable = () => [...autoFilled.values()].filter((a) => !a.undone).length;
+
     // 0.8.55: Torn's own "Undo changes" did nothing to prices the script typed — Torn resets its
     // copy, but the boxes kept our numbers. Manage remembers each row's price as first seen (the
     // saved one); after Torn's Undo changes runs, any box still differing gets it back. Save
@@ -2788,7 +2826,6 @@
         if (was != null) setNativeValue(r.price, was); else clearNativeValue(r.price);
         refresh(r);
       }
-      autoFilled.forEach((a) => { a.undone = true; });
       headerLinks(rows());
     }
     if (IS_BROWSER) {
@@ -2797,7 +2834,7 @@
         const hit = e.target.closest("a, button, span, div");
         const text = hit ? (hit.textContent || "").trim() : "";
         if (/^undo changes$/i.test(text)) setTimeout(tornUndo, 60);
-        else if (/^save changes$/i.test(text)) setTimeout(() => { savedPrices.clear(); autoFilled.clear(); for (const r of rows()) savedPrices.set(r.itemId, listedPrice(r.price)); headerLinks(rows()); }, 60);
+        else if (/^save changes$/i.test(text)) setTimeout(() => { savedPrices.clear(); for (const r of rows()) savedPrices.set(r.itemId, listedPrice(r.price)); headerLinks(rows()); }, 60);
       }, true);
     }
 
@@ -2805,34 +2842,32 @@
       const tag = r.row.querySelector("[data-totr-state]");
       if (!tag) return;
       const s0 = sell.get(r.itemId);
-      // 0.8.25: on Manage, a price that already matches needs neither Fill nor a ✓.
-      const same = isManage() && !!s0 && priceMatches(listedPrice(r.price), s0.sellAt);
+      const manage = isManage();
+      // 0.9.0: on Manage the row's button is FIX — shown only when a reprice rule flags the row
+      // and there's a price to fix it to. On Add it stays Fill (your sell-list price).
+      const st = manage ? stateFor(r, s0) : null;
       const fill = r.row.querySelector("[data-totr-fill]");
-      if (fill && fill.hidden !== same) fill.hidden = same;
-      const st = isManage() && !same ? stateFor(r, s0) : null;
-      // 0.8.36: no status pill on Manage any more — the $ turns red when the listed price is off
-      // (off target / under floor) and its popup says what's wrong and what to do.
+      if (fill && manage) {
+        const show = !!(st && st.off && st.target != null);
+        if (fill.hidden !== !show) fill.hidden = !show;
+        const label = show ? `Fix ${fmtMoney(st.target)}` : "";
+        if (show && fill.textContent !== label) { fill.textContent = label; fill.dataset.target = String(st.target); }
+      }
       if (tag.textContent !== "") tag.textContent = "";
       if (tag.className !== "totr-bz-state") tag.className = "totr-bz-state";
       const dollar = r.row.querySelector(".totr-dollar");
-      // 0.8.52: also red when the price is over the cheapest other bazaar (the red price box).
-      const overNow = isManage() ? overCheapest(listedPrice(r.price), s0 && s0.market, Date.now()) : null;
-      const alert = Boolean((st && st.off) || overNow);
+      const alert = Boolean(st && st.off);
       if (dollar && dollar.classList.contains("totr-dollar--alert") !== alert) dollar.classList.toggle("totr-dollar--alert", alert);
-      const title = st && st.off ? `${st.hint} — click for what to do` : overNow ? `${overNow.title} — click for what to do` : "Quick prices";
+      const title = st && st.off ? `${st.hint} — click for what to do` : st && st.waiting ? `Watching: ${st.hint}. Flags only if it's still like this at the next bazaar check.` : "Quick prices";
       // 0.8.23: set it only when the text changes. Torn's own tooltip takes the title away while it
       // shows; putting it back on every refresh made the browser's tooltip pop up as well (two boxes).
       if (dollar && dollar.dataset.tip !== title) { dollar.dataset.tip = title; dollar.title = title; }
-      // 0.8.51: the price box itself — red when it's over the cheapest other bazaar (it probably
-      // won't sell), green when auto-fill typed it. A data attribute, not a class: Torn's React
-      // owns the input's className.
-      if (isManage()) {
-        const listed = listedPrice(r.price);
-        const over = overCheapest(listed, s0 && s0.market, Date.now());
-        const a = autoFilled.get(r.itemId);
-        const look = over ? "over" : a && !a.undone && listed === a.price ? "filled" : "";
+      // The price box itself: red when too expensive / under the floor, blue when too cheap. A
+      // data attribute, not a class: Torn's React owns the input's className.
+      if (manage) {
+        const look = st && st.off ? (st.kind === "under" ? "under" : "over") : "";
         if ((r.price.dataset.totrPrice || "") !== look) { if (look) r.price.dataset.totrPrice = look; else delete r.price.dataset.totrPrice; }
-        const tip = over ? over.title : "";
+        const tip = st && st.off ? st.hint : "";
         if ((r.price.dataset.totrTip || "") !== tip) { r.price.dataset.totrTip = tip; if (tip) r.price.title = tip; else r.price.removeAttribute("title"); }
       }
     }
@@ -2885,35 +2920,14 @@
       const trader = el("div", { class: "totr-pick-trader", hidden: true });
       // 0.8.36: what the red $ is about — the listed price is off — and the one-click fix.
       const st = isManage() ? stateFor(r, sell.get(r.itemId)) : null;
-      // 0.8.42: never offer a "fix" DOWN to a sell-list price the market is well above.
-      const listedNow = listedPrice(r.price);
-      const adv = st && st.off && st.cls !== "low" ? undersellAdvice(listedNow, s, Date.now()) : null;
+      // 0.9.0: what the reprice rules say about this row, and its one-click fix.
       let issue = null;
-      if (adv && listedNow > adv.target) {
-        issue = el("div", { class: "totr-pick-issue" },
-          el("span", null, el("strong", null, "Listed over the cheapest bazaar."),
-            ` The cheapest other bazaar asks ${fmtMoney(adv.cheapest)}. Your sell-list price (${fmtMoney(s.sellAt)}) is ${fmtMoney(adv.target - s.sellAt)} under that, so filling it would undersell.`),
-          el("button", { type: "button", class: "totr-mini", title: "$1 under the cheapest other bazaar", onclick: () => { fillRow(r, adv.target); closePopup(); } }, `Fill ${fmtMoney(adv.target)}`));
-      } else if (adv) {
-        issue = el("div", { class: "totr-pick-issue totr-pick-issue--fine" },
-          el("span", null, el("strong", null, "Nothing to fix."),
-            ` Listed over your sell-list price (${fmtMoney(s.sellAt)}) but still under the cheapest other bazaar (${fmtMoney(adv.cheapest)}).`));
-      } else if (st && st.off && s.sellAt != null) {
-        issue = el("div", { class: "totr-pick-issue" },
-          el("span", null, el("strong", null, st.cls === "low" ? "Under your floor." : "Off your sell-list price."), ` ${st.hint}.`,
-            r.row.querySelector("[data-totr-vs]") ? ` ${r.row.querySelector("[data-totr-vs]").getAttribute("data-totr-vs")}.` : ""),
-          el("button", { type: "button", class: "totr-mini", onclick: () => { fillRow(r, s.sellAt); closePopup(); } }, `Fix: fill ${fmtMoney(s.sellAt)}`));
-      }
-      // 0.8.52: the red price box — over the cheapest other bazaar, even at your sell-list price.
-      const over = !issue ? overCheapest(listedNow, s.market, Date.now()) : null;
-      if (over) {
-        const under = over.ref - 1;
-        const ok = under >= 1 && !(s.floor != null && under < Number(s.floor));
-        issue = el("div", { class: "totr-pick-issue" },
-          el("span", null, el("strong", null, "More than other bazaars."),
-            ` The cheapest other bazaar asks ${fmtMoney(over.ref)}, so this probably won't sell.`,
-            !ok && s.floor != null ? ` $1 under it would be below your floor (${fmtMoney(s.floor)}).` : ""),
-          ok ? el("button", { type: "button", class: "totr-mini", title: "$1 under the cheapest other bazaar", onclick: () => { fillRow(r, under); closePopup(); } }, `Fill ${fmtMoney(under)}`) : null);
+      if (st && (st.off || st.waiting)) {
+        const head2 = st.kind === "floor" ? "Under your floor." : st.kind === "under" ? "Too cheap." : "Too expensive.";
+        issue = el("div", { class: "totr-pick-issue" + (st.waiting ? " totr-pick-issue--fine" : "") },
+          el("span", null, el("strong", null, st.waiting ? `Watching — ${head2.toLowerCase()}` : head2), ` ${st.hint.replace(/^Too (expensive|cheap): /, "")}.`,
+            st.waiting ? " Flags only if it's still like this at the next bazaar check." : ""),
+          !st.waiting && st.target != null ? el("button", { type: "button", class: "totr-mini", onclick: () => { fillRow(r, st.target); closePopup(); } }, `Fix: fill ${fmtMoney(st.target)}`) : null);
       }
       // 0.8.42: a trader paying more is the best option on the card, so it leads.
       popup = el("div", { class: "totr totr-pick-pop", "data-totr-ui": "1", role: "dialog", "aria-label": `${name.trim()} prices` }, ...[head, trader, issue, list, foot].filter(Boolean));
@@ -3007,41 +3021,26 @@
     }
     function headerLinks(list) {
       const manage = isManage();
-      // 0.8.53: FIX N counts only the red rows a click can actually change (red $ = off target or
-      // over the cheapest bazaar); rows the floor holds up are named in the tooltip instead.
-      const fixFor = (r) => {
-        const s = sell.get(r.itemId);
-        if (!s || !canFillFrom(s, Date.now())) return { price: null, stuck: false };
-        const st = stateFor(r, s);
-        return fixTarget(listedPrice(r.price), s, s.market, Date.now(), !!(st && st.off));
-      };
-      const off = manage ? list.filter((r) => fixFor(r).price != null) : [];
-      const stuck = manage ? list.filter((r) => fixFor(r).stuck) : [];
-      // 0.8.49: FILL ALL on Manage — every row whose Fill button shows (listed ≠ your sell-list
-      // price), filled exactly as its own Fill would. Rows are looked up at click time.
-      const needsFill = (r) => { const s = sell.get(r.itemId); return !!(s && s.sellAt != null && canFillFrom(s, Date.now()) && !priceMatches(listedPrice(r.price), s.sellAt)); };
-      const fillable = manage ? list.filter(needsFill) : [];
-      const sig = manage ? `m${off.length}:${off.map((r) => r.itemId).join(",")}:s${stuck.map((r) => r.itemId).join(",")}:f${fillable.length}:u${undoable()}` : "a";
-      // 0.8.47: FIX N looked the rows up when the header was DRAWN, and the header is only redrawn
-      // when the count changes. Torn redraws its (virtualized) rows under us, so a click typed into
-      // inputs no longer on the page and nothing happened. It now finds the off rows at click time.
-      const fixOff = () => { rows().filter((r) => shownRow(r)).forEach((r) => { const p = fixFor(r).price; if (p != null) fillRow(r, p); }); headerLinks(rows()); };
+      // 0.9.0: FIX N = rows a reprice rule flags that a click can change; rows a too-expensive
+      // flag can't move because of the floor are counted as AT FLOOR (named in the tooltip).
+      const fixFor = (r) => { const st = stateFor(r, sell.get(r.itemId)); return st && st.off ? st : null; };
+      const off = manage ? list.filter((r) => { const st = fixFor(r); return !!(st && st.target != null && st.target !== listedPrice(r.price)); }) : [];
+      const stuck = manage ? list.filter((r) => { const st = fixFor(r); return !!(st && st.stuck); }) : [];
+      const sig = manage ? `m${off.length}:${off.map((r) => r.itemId).join(",")}:s${stuck.map((r) => r.itemId).join(",")}` : "a";
+      // 0.8.47: rows are looked up at click time (Torn redraws its virtualized rows under us).
+      const fixOff = () => { rows().filter((r) => shownRow(r)).forEach((r) => { const st = fixFor(r); if (st && st.target != null && st.target !== listedPrice(r.price)) fillRow(r, st.target); }); headerLinks(rows()); };
       const nameOf = (r) => { const s = sell.get(r.itemId); return (s && s.name) || ((r.row.textContent || "").trim().split(/\s+x\d/)[0].slice(0, 40)) || `#${r.itemId}`; };
       const stuckNote = stuck.length ? `At your floor, can't go lower: ${stuck.map(nameOf).join(", ")}` : "";
       let box = document.getElementById("totr-hlinks");
       if (box && box.isConnected && box.dataset.sig === sig) return;
       if (box) box.remove();
       const links = manage
-        ? [el("button", { type: "button", class: "totr-hlink totr-hlink--ok", disabled: !fillable.length, title: "Type your sell-list price into every row that's off it. Nothing is live until you press Save Changes; UNDO FILL puts the old prices back.", onclick: () => { autoFilled.forEach((a, id) => { if (a.undone) autoFilled.delete(id); }); autoFill(rows()); headerLinks(rows()); } }, fillable.length ? `PRICE FILL ${fillable.length}` : "PRICE FILL"),
-           el("button", { type: "button", class: "totr-hlink totr-hlink--warn", disabled: !off.length, title: [off.length ? `Off target: ${off.map(nameOf).join(", ")}` : "", stuckNote].filter(Boolean).join("\n") || undefined, onclick: fixOff }, off.length ? `FIX ${off.length} OFF TARGET` : stuck.length ? `${stuck.length} AT FLOOR` : "ALL ON TARGET")]
-        : [el("button", { type: "button", class: "totr-hlink totr-hlink--ok", onclick: () => rows().filter(shownRow).forEach((r) => { if (!listedPrice(r.price)) fillRow(r); else if (r.qty && !r.qty.value && listQty(r, false)) setNativeValue(r.qty, listQty(r, false)); }) }, "FILL ALL"),
+        ? [el("button", { type: "button", class: "totr-hlink totr-hlink--warn", disabled: !off.length, title: [off.length ? `Off target: ${off.map(nameOf).join(", ")}` : "", stuckNote, "What flags a price: SETTINGS → Reprice rules"].filter(Boolean).join("\n"), onclick: fixOff }, off.length ? `FIX ${off.length} OFF TARGET` : stuck.length ? `${stuck.length} AT FLOOR` : "ALL ON TARGET")]
+        : [el("button", { type: "button", class: "totr-hlink totr-hlink--ok", title: "Type your sell-list price into every empty row", onclick: () => rows().filter(shownRow).forEach((r) => { if (!listedPrice(r.price)) fillRow(r); else if (r.qty && !r.qty.value && listQty(r, false)) setNativeValue(r.qty, listQty(r, false)); }) }, "PRICE FILL"),
            el("button", { type: "button", class: "totr-hlink totr-hlink--qty", onclick: () => rows().filter(shownRow).forEach(fillQty) }, "FILL QTY"),
            el("button", { type: "button", class: "totr-hlink totr-hlink--clear", title: "Empty qty and price on this tab", onclick: () => rows().filter(shownRow).forEach(clearRow) }, "CLEAR")];
-      if (manage) {
-        const n = undoable();
-        if (n) links.push(el("button", { type: "button", class: "totr-hlink totr-hlink--clear", title: "Put back the prices that were there before PRICE FILL", onclick: undoAutoFill }, `UNDO FILL ${n}`));
-      }
-      links.push(el("a", { class: "totr-hlink", href: `${SITE_URL}/trading/bazaar`, target: "_blank", rel: "noopener" }, "SETTINGS"));
+      // 0.9.0: SETTINGS opens the reprice rules box (with a link to the site) instead of the site.
+      links.push(el("button", { type: "button", class: "totr-hlink", "aria-haspopup": "dialog", onclick: (e) => openRulesBox(e.currentTarget) }, "SETTINGS"));
       links.unshift(el("button", { type: "button", id: "totr-hage", class: "totr-hlink totr-hage", onclick: reloadTargets }));
       // 0.8.11: "WORTH $1.2m" — what the bazaar adds up to at the prices typed (filled in by updateWorth).
       if (manage) links.unshift(el("span", { id: "totr-hworth", class: "totr-hlink totr-hage", "data-totr-ui": "1" }));
@@ -3183,7 +3182,7 @@
         const refsAt = Date.parse((res && res.referencesAt) || "");
         if (Number.isFinite(refsAt)) fresh.refsAt = fresh.refsAt == null ? refsAt : Math.min(fresh.refsAt, refsAt);
         if (isManage()) for (const r of rows()) if (r.itemId && !savedPrices.has(r.itemId)) savedPrices.set(r.itemId, listedPrice(r.price));
-        for (const it of (res && res.items) || []) sell.set(it.itemId, isManage() ? withBestPrice(it, now, savedPrices.get(it.itemId)) : it);
+        for (const it of (res && res.items) || []) sell.set(it.itemId, it);
         for (const id of ids) if (!sell.has(id) || isCached(sell.get(id))) sell.set(id, null);
         gmSet(STORE.sellCache, sellCachePut(gmGet(STORE.sellCache, {}), (res && res.items) || [], now));
         lastError = null;
@@ -3201,7 +3200,7 @@
           // Fill won't type them once they're over 10 minutes old).
           const cached = sellCacheGet(gmGet(STORE.sellCache, {}), ids.filter((id) => !sell.has(id)), Date.now());
           if (isManage()) for (const r of rows()) if (r.itemId && !savedPrices.has(r.itemId)) savedPrices.set(r.itemId, listedPrice(r.price));
-          for (const [id, item] of cached) sell.set(id, isManage() ? withBestPrice(item, Date.now(), savedPrices.get(id)) : item);
+          for (const [id, item] of cached) sell.set(id, item);
           retryAfter = Date.now() + SELL_RETRY_MS;
           // Torn's bazaar page can sit still, so don't wait for a DOM change to ask again.
           if (IS_BROWSER) setTimeout(() => { run().catch(() => {}); }, SELL_RETRY_MS + 50);
@@ -3262,6 +3261,11 @@
         return;
       }
       if (await load(list)) document.getElementById("totr-bzline")?.remove();
+      if (isManage()) {
+        // 0.9.0: rules once per page, listings for the rows on the page (both refresh the rows).
+        loadRules().then(() => { for (const r of rows()) refresh(r); headerLinks(rows()); }).catch(() => {});
+        loadListings(list.map((r) => r.itemId).filter(Boolean)).catch(() => {});
+      }
       list.forEach(decorate);
       applyUseFilter(list);
       useBar(list);
@@ -3272,7 +3276,65 @@
       if (!lastError) scheduleStock();
     }
 
-    if (IS_BROWSER) document.addEventListener("click", (e) => { if (popup && !popup.contains(e.target) && !(e.target.closest && e.target.closest(".totr-dollar"))) closePopup(); });
+    // ---- 0.9.0: SETTINGS → the reprice rules box ----------------------------------------
+    let rulesBox = null;
+    function closeRulesBox() { if (rulesBox) { rulesBox.remove(); rulesBox = null; } }
+    function openRulesBox(anchor) {
+      if (rulesBox) { closeRulesBox(); return; }
+      const num = (value, label, width) => el("input", { type: "number", class: "totr-rules-num", value: String(value), "aria-label": label, min: "0", style: `width:${width || 52}px` });
+      const f = {
+        overPct: num(rules.overPct, "Too expensive: percent over"),
+        minQty: num(rules.minQty, "Minimum items in that bazaar"),
+        underPct: num(rules.underPct, "Too cheap: percent under"),
+        minGap: num(rules.minGap, "Ignore gaps under dollars", 72),
+        waitCheck: el("input", { type: "checkbox", checked: rules.waitCheck ? "" : null }),
+      };
+      f.waitCheck.checked = !!rules.waitCheck;
+      const msg = el("span", { class: "totr-muted", role: "status" });
+      const fill = (r) => { f.overPct.value = r.overPct; f.minQty.value = r.minQty; f.underPct.value = r.underPct; f.minGap.value = r.minGap; f.waitCheck.checked = !!r.waitCheck; };
+      const save = async (btn) => {
+        const next = { overPct: Number(f.overPct.value), minQty: Number(f.minQty.value), underPct: Number(f.underPct.value), minGap: Number(f.minGap.value), waitCheck: f.waitCheck.checked };
+        btn.disabled = true; msg.textContent = "Saving…";
+        try {
+          const res = await callTrader("reprice_rules", { rules: next });
+          rules = repriceRulesOf(res && res.rules ? res.rules : next);
+          gmSet(STORE.repriceRules, rules);
+          msg.textContent = "Saved.";
+          for (const r of rows()) refresh(r);
+          headerLinks(rows());
+        } catch (err) {
+          msg.textContent = `Not saved: ${(err && err.message) || err}`;
+        } finally { btn.disabled = false; }
+      };
+      const saveBtn = el("button", { type: "button", class: "totr-mini totr-rules-save", onclick: (e) => save(e.currentTarget) }, "Save");
+      rulesBox = el("div", { class: "totr totr-pick-pop totr-rules", "data-totr-ui": "1", role: "dialog", "aria-label": "Reprice rules" },
+        el("div", { class: "totr-pick-head" }, el("strong", null, "Reprice rules"),
+          el("button", { type: "button", class: "totr-pick-x", "aria-label": "Close", onclick: closeRulesBox }, "✕")),
+        el("div", { class: "totr-rules-body" },
+          el("p", { class: "totr-muted" }, "FIX only flags a price when one of these is true."),
+          el("div", { class: "totr-rules-card" }, el("strong", { class: "totr-rules-over" }, "Too expensive"),
+            el("div", { class: "totr-rules-line" }, "More than ", f.overPct, "% over the cheapest bazaar that has at least ", f.minQty, " of the item")),
+          el("div", { class: "totr-rules-card" }, el("strong", { class: "totr-rules-under" }, "Too cheap"),
+            el("div", { class: "totr-rules-line" }, "More than ", f.underPct, "% under the cheapest other bazaar, any quantity")),
+          el("div", { class: "totr-rules-line" }, "Ignore gaps under $", f.minGap),
+          el("label", { class: "totr-rules-line" }, f.waitCheck, " Wait one bazaar check before flagging"),
+          el("p", { class: "totr-muted" }, "Below your floor (what you paid + your %): always flagged.")),
+        el("div", { class: "totr-pick-foot totr-rules-foot" },
+          el("a", { class: "totr-linkbtn", href: `${SITE_URL}/trading/bazaar`, target: "_blank", rel: "noopener" }, "Visit tornoverseer.com ↗"),
+          el("button", { type: "button", class: "totr-linkbtn", title: `Back to ${REPRICE_DEFAULTS.overPct}% / ${REPRICE_DEFAULTS.minQty} items / ${REPRICE_DEFAULTS.underPct}% / $${REPRICE_DEFAULTS.minGap} / wait on — press Save to keep them`, onclick: () => { fill(REPRICE_DEFAULTS); msg.textContent = "Defaults filled in — press Save to keep them."; } }, "Restore Default Settings"),
+          saveBtn),
+        el("div", { class: "totr-rules-msg" }, msg));
+      document.body.append(rulesBox);
+      const rect = anchor.getBoundingClientRect();
+      rulesBox.style.top = `${Math.round(window.scrollY + rect.bottom + 6)}px`;
+      rulesBox.style.left = `${Math.round(Math.max(8, Math.min(window.scrollX + rect.right - 420, window.scrollX + document.documentElement.clientWidth - 430)))}px`;
+      if (!rulesLoaded) loadRules().then(() => { if (rulesBox) fill(rules); }).catch(() => {});
+    }
+
+    if (IS_BROWSER) document.addEventListener("click", (e) => {
+      if (popup && !popup.contains(e.target) && !(e.target.closest && e.target.closest(".totr-dollar"))) closePopup();
+      if (rulesBox && !rulesBox.contains(e.target) && !(e.target.closest && e.target.closest("#totr-hlinks"))) closeRulesBox();
+    });
     return { onRoute: run };
   })();
 
@@ -5151,7 +5213,7 @@
 
   if (!IS_BROWSER) {
     if (typeof module === "object" && module && module.exports) {
-      module.exports = { mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, fixTarget, bestPrice, withBestPrice, overCheapest, autoFillPicks, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
+      module.exports = { mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
     }
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
