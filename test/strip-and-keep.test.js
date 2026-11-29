@@ -228,6 +228,7 @@ test("0.8.38: only changes in the page itself wake a pass — not the sidebar, c
 test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 under the real cheapest; SETTINGS box saves rules", async () => {
   const at = new Date(Date.now() - 10 * 60000).toISOString();
   const saved = [];
+  let listingsCalls = 0;
   const answer = (body) => {
     if (body.action === "sell_prices") {
       return { items: [
@@ -245,7 +246,7 @@ test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 unde
         { itemId: 568, listings: [{ price: 7100, qty: 4 }], fetchedAt: at },
         // Weight $350: a 1-unit seller at $200 is ignored; the real one ($300, qty 3) → $299.
         { itemId: 10, listings: [{ price: 200, qty: 1 }, { price: 300, qty: 3 }], fetchedAt: at },
-      ], pending: [] };
+      ], pending: listingsCalls++ === 0 ? [999] : [] };
     }
     return { items: [], watched: [], deals: [] };
   };
@@ -255,6 +256,8 @@ test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 unde
   const input = (li) => li.querySelector("input");
   const btn = (re) => [...doc.querySelectorAll("#totr-hlinks button")].find((b) => re.test(b.textContent));
   assert.ok(!btn(/PRICE FILL/), "no PRICE FILL on Manage");
+  // 0.9.1: one item still waiting for its bazaar check is shown in the header.
+  assert.match(doc.getElementById("totr-hlinks").textContent, /CHECKING BAZAARS: 1 IN LINE/);
   assert.equal(input(weight).dataset.totrPrice, "over");
   assert.ok(weight.querySelector(".totr-dollar").classList.contains("totr-dollar--alert"));
   assert.ok(!jemmy.querySelector(".totr-dollar").classList.contains("totr-dollar--alert"));

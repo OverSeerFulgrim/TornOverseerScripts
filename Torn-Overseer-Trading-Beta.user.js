@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.0
+// @version      0.9.1
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -1898,6 +1898,7 @@
   .totr-hlink{font:700 12px Arial,sans-serif;letter-spacing:.06em;color:#ccc;background:transparent;border:0;padding:0 8px;cursor:pointer;text-decoration:none}
   .totr-hage{color:#9aa7b8;font-weight:400;letter-spacing:.03em}
   .totr-hlink--ok{color:#8bc34a}.totr-hlink--qty{color:#7fb2ff}.totr-hlink--warn{color:#f0c674}.totr-hlink--clear{color:#e57373}
+  .totr-hlink--muted{color:#9aa7b8;cursor:default}
   li.totr-deal{position:relative;outline:2px solid #4c8dff;outline-offset:-2px}
   li.totr-flip{position:relative;outline:2px dashed #5fe0a6;outline-offset:-2px}
   .totr-dealchip--flip{color:#082217;background:#5fe0a6;border-color:#5fe0a6}
@@ -2771,6 +2772,7 @@
     // 0.9.0: Manage's listings (other sellers per item, cheapest first) and reprice rules.
     const listingsById = new Map(); // itemId → { listings: [{ price, qty }], at }
     let listingsPending = false, listingsRetry = 0;
+    let listingsWaiting = 0; // 0.9.1: items whose other-bazaar check is still in line (header notice)
     let rules = repriceRulesOf(gmGet(STORE.repriceRules, null));
     let rulesLoaded = false;
     const flagSeen = (() => { const o = gmGet(STORE.flagSeen, {}); return o && typeof o === "object" ? o : {}; })();
@@ -2797,8 +2799,11 @@
       const want = ids.filter((id) => { const l = listingsById.get(id); return !l || Date.now() - l.at > FLAG_WAIT_MS; });
       if (!want.length) return;
       listingsPending = true;
+      listingsWaiting = want.length;
+      headerLinks(rows());
       try {
         const res = await callTrader("bazaar_listings", { itemIds: want.slice(0, 120) });
+        listingsWaiting = res && Array.isArray(res.pending) ? res.pending.length : 0;
         for (const it of (res && res.items) || []) listingsById.set(it.itemId, { listings: it.listings || [], at: Date.parse(it.fetchedAt) || Date.now() });
         if (res && Array.isArray(res.pending) && res.pending.length) {
           listingsRetry = Date.now() + 15_000;
@@ -2806,6 +2811,7 @@
         }
       } catch {
         listingsRetry = Date.now() + 60_000;
+        listingsWaiting = 0;
       } finally {
         listingsPending = false;
       }
@@ -3026,7 +3032,7 @@
       const fixFor = (r) => { const st = stateFor(r, sell.get(r.itemId)); return st && st.off ? st : null; };
       const off = manage ? list.filter((r) => { const st = fixFor(r); return !!(st && st.target != null && st.target !== listedPrice(r.price)); }) : [];
       const stuck = manage ? list.filter((r) => { const st = fixFor(r); return !!(st && st.stuck); }) : [];
-      const sig = manage ? `m${off.length}:${off.map((r) => r.itemId).join(",")}:s${stuck.map((r) => r.itemId).join(",")}` : "a";
+      const sig = manage ? `m${off.length}:${off.map((r) => r.itemId).join(",")}:s${stuck.map((r) => r.itemId).join(",")}:w${listingsWaiting}` : "a";
       // 0.8.47: rows are looked up at click time (Torn redraws its virtualized rows under us).
       const fixOff = () => { rows().filter((r) => shownRow(r)).forEach((r) => { const st = fixFor(r); if (st && st.target != null && st.target !== listedPrice(r.price)) fillRow(r, st.target); }); headerLinks(rows()); };
       const nameOf = (r) => { const s = sell.get(r.itemId); return (s && s.name) || ((r.row.textContent || "").trim().split(/\s+x\d/)[0].slice(0, 40)) || `#${r.itemId}`; };
@@ -3039,6 +3045,11 @@
         : [el("button", { type: "button", class: "totr-hlink totr-hlink--ok", title: "Type your sell-list price into every empty row", onclick: () => rows().filter(shownRow).forEach((r) => { if (!listedPrice(r.price)) fillRow(r); else if (r.qty && !r.qty.value && listQty(r, false)) setNativeValue(r.qty, listQty(r, false)); }) }, "PRICE FILL"),
            el("button", { type: "button", class: "totr-hlink totr-hlink--qty", onclick: () => rows().filter(shownRow).forEach(fillQty) }, "FILL QTY"),
            el("button", { type: "button", class: "totr-hlink totr-hlink--clear", title: "Empty qty and price on this tab", onclick: () => rows().filter(shownRow).forEach(clearRow) }, "CLEAR")];
+      // 0.9.1: other-bazaar checks still in line (the server reads up to 20 items a call).
+      if (manage && listingsWaiting > 0) {
+        links.push(el("span", { class: "totr-hlink totr-hlink--muted", role: "status", title: "FIX can only flag these once other bazaars have been checked" },
+          `CHECKING BAZAARS: ${listingsWaiting} IN LINE`));
+      }
       // 0.9.0: SETTINGS opens the reprice rules box (with a link to the site) instead of the site.
       links.push(el("button", { type: "button", class: "totr-hlink", "aria-haspopup": "dialog", onclick: (e) => openRulesBox(e.currentTarget) }, "SETTINGS"));
       links.unshift(el("button", { type: "button", id: "totr-hage", class: "totr-hlink totr-hage", onclick: reloadTargets }));
