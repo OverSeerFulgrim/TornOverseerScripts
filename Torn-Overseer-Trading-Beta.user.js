@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.1
+// @version      0.9.2
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -3149,7 +3149,8 @@
       const next = el("div", { id: "totr-usebar", class: "totr-usebar", "data-totr-ui": "1", "data-sig": sig },
         el("span", null, "Show"),
         el("button", { type: "button", "aria-pressed": String(useFilter == null), onclick: () => pick(null) }, "All"),
-        ready || useFilter === "ready"
+        // 0.9.2: no "Ready to fill" on Manage — rows there are fixed by the reprice rules, not filled.
+        (ready || useFilter === "ready") && !isManage()
           ? el("button", { type: "button", "aria-pressed": String(useFilter === "ready"), title: "Rows with a sell-list price you haven't typed in yet", onclick: () => pick("ready") }, `Ready to fill ${ready}`)
           : null,
         unpriced || useFilter === "unpriced"
