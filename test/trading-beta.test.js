@@ -1023,23 +1023,20 @@ test("0.9.0 repriceVerdict: floor, too expensive vs a REAL bazaar, too cheap vs 
   assert.deepEqual(tr.repriceRulesOf({ overPct: 500, minQty: "3" }), { overPct: 5, minQty: 3, underPct: 10, minGap: 100, waitCheck: true });
 });
 
-test("0.9.0 waitGate: a new flag waits one check; floor never waits; cleared when fine", () => {
+test("0.9.3 waitGate: a new flag waits for a LATER bazaar read; floor never waits; cleared when fine", () => {
   const seen = {};
   const v = { kind: "over", off: true, target: 9799 };
-  const t0 = 1_000_000;
-  let g = tr.waitGate(seen, 5, v, t0, true);
+  const read1 = 1_000_000, read2 = 1_060_000;
+  let g = tr.waitGate(seen, 5, v, read1, true);
   assert.equal(g.verdict.waiting, true); assert.equal(g.verdict.off, false); assert.equal(g.changed, true);
-  g = tr.waitGate(seen, 5, v, t0 + tr.FLAG_WAIT_MS - 1, true);
-  assert.equal(g.verdict.waiting, true); assert.equal(g.changed, false);
-  g = tr.waitGate(seen, 5, v, t0 + tr.FLAG_WAIT_MS, true);
-  assert.equal(g.verdict.off, true); assert.ok(!g.verdict.waiting);
-  // Kind changes → starts again.
-  g = tr.waitGate(seen, 5, { kind: "under", off: true, target: 1 }, t0 + tr.FLAG_WAIT_MS, true);
-  assert.equal(g.verdict.waiting, true);
-  // Fine → forgotten.
-  g = tr.waitGate(seen, 5, null, t0, true);
+  g = tr.waitGate(seen, 5, v, read1, true);
+  assert.equal(g.verdict.waiting, true, "same read again (a page refresh) still waits"); assert.equal(g.changed, false);
+  g = tr.waitGate(seen, 5, v, read2, true);
+  assert.equal(g.verdict.off, true, "a later read (REFRESH MARKET) shows it"); assert.ok(!g.verdict.waiting);
+  g = tr.waitGate(seen, 5, { kind: "under", off: true, target: 1 }, read2, true);
+  assert.equal(g.verdict.waiting, true, "kind changed: starts again");
+  g = tr.waitGate(seen, 5, null, read2, true);
   assert.equal(seen[5], undefined); assert.equal(g.changed, true);
-  // Floor and waitCheck off: immediate.
-  assert.equal(tr.waitGate({}, 6, { kind: "floor", off: true }, t0, true).verdict.off, true);
-  assert.equal(tr.waitGate({}, 7, v, t0, false).verdict.off, true);
+  assert.equal(tr.waitGate({}, 6, { kind: "floor", off: true }, read1, true).verdict.off, true);
+  assert.equal(tr.waitGate({}, 7, v, read1, false).verdict.off, true);
 });

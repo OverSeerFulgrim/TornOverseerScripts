@@ -229,6 +229,7 @@ test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 unde
   const at = new Date(Date.now() - 10 * 60000).toISOString();
   const saved = [];
   let listingsCalls = 0;
+  let forced = 0;
   const answer = (body) => {
     if (body.action === "sell_prices") {
       return { items: [
@@ -241,6 +242,7 @@ test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 unde
       return { rules: body.rules || { overPct: 5, minQty: 2, underPct: 10, minGap: 0, waitCheck: false } };
     }
     if (body.action === "bazaar_listings") {
+      if (body.force) forced++;
       return { items: [
         // Jemmy $7,000: real cheapest $7,100 → fine.
         { itemId: 568, listings: [{ price: 7100, qty: 4 }], fetchedAt: at },
@@ -287,6 +289,12 @@ test("Manage (0.9.0): reprice rules flag rows; Fix button and FIX N fill $1 unde
   box.querySelector(".totr-rules-save").click();
   await tick(100);
   assert.deepEqual(saved, [{ overPct: 5, minQty: 2, underPct: 10, minGap: 100, waitCheck: true }]);
+  // 0.9.3: REFRESH MARKET re-reads other bazaars (forced) as well as the sell list.
+  const refresh = doc.getElementById("totr-hage");
+  assert.match(refresh.textContent, /^REFRESH MARKET/);
+  refresh.click();
+  await tick(300);
+  assert.equal(forced, 1);
 });
 
 test("Manage (0.8.55): Torn's Undo changes puts back prices the script typed; Save Changes is the new baseline", async () => {

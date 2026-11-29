@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.2
+// @version      0.9.3
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -499,20 +499,23 @@
     return null;
   }
   /**
-   * 0.9.0 "wait one check": a too-expensive / too-cheap flag first seen now is held back (waiting)
-   * until it has lasted FLAG_WAIT_MS — the next bazaar read — so a seller who undercuts and sells
-   * out never makes you reprice. Floor flags are never held. `seen` (itemId → { kind, since }) is
-   * changed in place; returns the verdict, with waiting: true while held, and whether seen changed.
+   * 0.9.0 "wait one check" (0.9.3: counted in bazaar CHECKS, not minutes). A too-expensive /
+   * too-cheap flag first seen on one read of other bazaars is held back (waiting) until a LATER
+   * read still shows it — the next 30-minute read, or REFRESH MARKET — so a seller who undercuts
+   * and sells out never makes you reprice. Floor flags are never held. `seen` (itemId → { kind,
+   * since = the read's time }) is changed in place; `checkAt` is the time of the read the verdict
+   * came from. Returns the verdict (waiting: true while held) and whether `seen` changed.
    */
-  const FLAG_WAIT_MS = 30 * 60_000;
-  function waitGate(seen, itemId, verdict, nowMs, waitCheck) {
+  const FLAG_WAIT_MS = 30 * 60_000; // how old a read may get before Manage reads again
+  function waitGate(seen, itemId, verdict, checkAt, waitCheck) {
     const prev = seen[itemId];
     if (!verdict || verdict.kind === "floor") { if (prev) { delete seen[itemId]; return { verdict, changed: true }; } return { verdict, changed: false }; }
     let changed = false;
-    if (!prev || prev.kind !== verdict.kind) { seen[itemId] = { kind: verdict.kind, since: nowMs }; changed = true; }
-    if (!waitCheck || nowMs - seen[itemId].since >= FLAG_WAIT_MS) return { verdict, changed };
+    if (!prev || prev.kind !== verdict.kind) { seen[itemId] = { kind: verdict.kind, since: checkAt }; changed = true; }
+    if (!waitCheck || checkAt > seen[itemId].since) return { verdict, changed };
     return { verdict: { ...verdict, off: false, waiting: true }, changed };
   }
+
 
   /**
    * 0.8.45: the price FIX N fills. Your sell-list price, but never more than the cheapest bazaar
@@ -2638,7 +2641,7 @@
       // listings arrive only the floor can flag it.
       const l = listingsById.get(r.itemId);
       const v = repriceVerdict(listedPrice(r.price), s, l ? l.listings : null, rules);
-      const g = waitGate(flagSeen, r.itemId, v, Date.now(), rules.waitCheck);
+      const g = waitGate(flagSeen, r.itemId, v, l ? l.at : Date.now(), rules.waitCheck);
       if (g.changed) saveFlagSeen();
       return g.verdict;
     }
@@ -2794,20 +2797,21 @@
         if (res && res.rules) { rules = repriceRulesOf(res.rules); gmSet(STORE.repriceRules, rules); }
       } catch { rulesLoaded = false; }
     }
-    async function loadListings(ids) {
-      if (listingsPending || Date.now() < listingsRetry) return;
-      const want = ids.filter((id) => { const l = listingsById.get(id); return !l || Date.now() - l.at > FLAG_WAIT_MS; });
+    async function loadListings(ids, force = false) {
+      if (listingsPending || (!force && Date.now() < listingsRetry)) return;
+      const want = force ? ids.slice() : ids.filter((id) => { const l = listingsById.get(id); return !l || Date.now() - l.at > FLAG_WAIT_MS; });
       if (!want.length) return;
       listingsPending = true;
       listingsWaiting = want.length;
       headerLinks(rows());
       try {
-        const res = await callTrader("bazaar_listings", { itemIds: want.slice(0, 120) });
+        const res = await callTrader("bazaar_listings", { itemIds: want.slice(0, 120), ...(force ? { force: true } : {}) });
         listingsWaiting = res && Array.isArray(res.pending) ? res.pending.length : 0;
         for (const it of (res && res.items) || []) listingsById.set(it.itemId, { listings: it.listings || [], at: Date.parse(it.fetchedAt) || Date.now() });
         if (res && Array.isArray(res.pending) && res.pending.length) {
           listingsRetry = Date.now() + 15_000;
-          if (IS_BROWSER) setTimeout(() => { run().catch(() => {}); }, 15_050);
+          const left = res.pending.slice();
+          if (IS_BROWSER) setTimeout(() => { (force ? loadListings(left, true) : run()).catch(() => {}); }, 15_050);
         }
       } catch {
         listingsRetry = Date.now() + 60_000;
@@ -2992,7 +2996,16 @@
       }
       const a = targetsAge({ ...fresh, marketAt }, Date.now());
       node.hidden = !a.text;
-      const text = a.text ? `${a.text} ↻` : "";
+      let text = a.text ? `${a.text} ↻` : "";
+      if (isManage()) {
+        // 0.9.3: Manage — when other bazaars were last read; click to read them again.
+        let oldest = null;
+        for (const l of listingsById.values()) oldest = oldest == null ? l.at : Math.min(oldest, l.at);
+        const mins = oldest == null ? null : Math.max(0, Math.floor((Date.now() - oldest) / 60000));
+        text = `REFRESH MARKET${mins == null ? "" : mins < 1 ? " · just now" : ` · ${mins}M AGO`} ↻`;
+        node.hidden = false;
+        a.title = "Read other bazaars and your sell list again, then check every row against your reprice rules.";
+      }
       if (node.textContent !== text) node.textContent = text;
       node.title = a.title;
       node.classList.toggle("totr-hlink--warn", a.stale);
@@ -3017,6 +3030,8 @@
       node.title = lines.join("\n");
     }
     function reloadTargets() {
+      // 0.9.3: on Manage this is REFRESH MARKET — your sell list AND a fresh read of other bazaars.
+      if (isManage()) loadListings(rows().map((r) => r.itemId).filter(Boolean), true).catch(() => {});
       sell.clear();
       fresh.loadedAt = null;
       fresh.refsAt = null;
