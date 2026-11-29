@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.3
+// @version      0.9.4
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -3047,7 +3047,8 @@
       const fixFor = (r) => { const st = stateFor(r, sell.get(r.itemId)); return st && st.off ? st : null; };
       const off = manage ? list.filter((r) => { const st = fixFor(r); return !!(st && st.target != null && st.target !== listedPrice(r.price)); }) : [];
       const stuck = manage ? list.filter((r) => { const st = fixFor(r); return !!(st && st.stuck); }) : [];
-      const sig = manage ? `m${off.length}:${off.map((r) => r.itemId).join(",")}:s${stuck.map((r) => r.itemId).join(",")}:w${listingsWaiting}` : "a";
+      const addReady = manage ? 0 : list.filter((r) => shownRow(r) && readyToFill(r)).length;
+      const sig = manage ? `m${off.length}:${off.map((r) => r.itemId).join(",")}:s${stuck.map((r) => r.itemId).join(",")}:w${listingsWaiting}` : `a${addReady}`;
       // 0.8.47: rows are looked up at click time (Torn redraws its virtualized rows under us).
       const fixOff = () => { rows().filter((r) => shownRow(r)).forEach((r) => { const st = fixFor(r); if (st && st.target != null && st.target !== listedPrice(r.price)) fillRow(r, st.target); }); headerLinks(rows()); };
       const nameOf = (r) => { const s = sell.get(r.itemId); return (s && s.name) || ((r.row.textContent || "").trim().split(/\s+x\d/)[0].slice(0, 40)) || `#${r.itemId}`; };
@@ -3057,7 +3058,9 @@
       if (box) box.remove();
       const links = manage
         ? [el("button", { type: "button", class: "totr-hlink totr-hlink--warn", disabled: !off.length, title: [off.length ? `Off target: ${off.map(nameOf).join(", ")}` : "", stuckNote, "What flags a price: SETTINGS → Reprice rules"].filter(Boolean).join("\n"), onclick: fixOff }, off.length ? `FIX ${off.length} OFF TARGET` : stuck.length ? `${stuck.length} AT FLOOR` : "ALL ON TARGET")]
-        : [el("button", { type: "button", class: "totr-hlink totr-hlink--ok", title: "Type your sell-list price into every empty row", onclick: () => rows().filter(shownRow).forEach((r) => { if (!listedPrice(r.price)) fillRow(r); else if (r.qty && !r.qty.value && listQty(r, false)) setNativeValue(r.qty, listQty(r, false)); }) }, "PRICE FILL"),
+        // 0.9.4: PRICE FILL fills every "Ready to fill" row — Torn pre-fills the price boxes on Add
+        // (its own suggestion), so "only empty rows" left most rows untouched.
+        : [el("button", { type: "button", class: "totr-hlink totr-hlink--ok", title: "Type your sell-list price into every row that isn't at it yet (the Ready to fill rows)", onclick: () => rows().filter(shownRow).forEach((r) => { if (readyToFill(r) || !listedPrice(r.price)) fillRow(r); else if (r.qty && !r.qty.value && listQty(r, false)) setNativeValue(r.qty, listQty(r, false)); }) }, addReady ? `PRICE FILL ${addReady}` : "PRICE FILL"),
            el("button", { type: "button", class: "totr-hlink totr-hlink--qty", onclick: () => rows().filter(shownRow).forEach(fillQty) }, "FILL QTY"),
            el("button", { type: "button", class: "totr-hlink totr-hlink--clear", title: "Empty qty and price on this tab", onclick: () => rows().filter(shownRow).forEach(clearRow) }, "CLEAR")];
       // 0.9.1: other-bazaar checks still in line (the server reads up to 20 items a call).

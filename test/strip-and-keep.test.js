@@ -101,7 +101,7 @@ test("Add page: the last Jemmy is kept; the keep 1 switch lists it; Show chips f
   assert.equal(under.querySelectorAll(".totr-sq--oc, .totr-sq--crime").length, 2);
   assert.doesNotMatch(jemmy.textContent, /Crime tool|List anyway/);
   // PRICE FILL (0.9.0, was FILL ALL): the Jemmy stays empty, the Paper Weight is filled.
-  [...doc.querySelectorAll("#totr-hlinks button")].find((b) => b.textContent === "PRICE FILL").click();
+  [...doc.querySelectorAll("#totr-hlinks button")].find((b) => b.textContent.startsWith("PRICE FILL")).click();
   await tick(250);
   assert.equal(jemmy.querySelector("input[name='amount']").value, "");
   assert.equal(weight.querySelector("input[name='amount']").value, "4");
@@ -320,4 +320,17 @@ test("Manage (0.8.55): Torn's Undo changes puts back prices the script typed; Sa
   doc.querySelector(".undo").click();
   await tick(250);
   assert.equal(input.value, "300", "after Save, Undo has nothing of ours to put back");
+});
+
+test("Add page (0.9.4): PRICE FILL N also overwrites the price Torn pre-filled", async () => {
+  const html = ADD_HTML.replace('<span class="name-wrap">Paper Weight x 4</span><input name="amount"><input placeholder="Price" class="input-money">',
+    '<span class="name-wrap">Paper Weight x 4</span><input name="amount"><input placeholder="Price" class="input-money" value="250">');
+  const { doc } = page("https://www.torn.com/bazaar.php#/add", html, addAnswer);
+  await tick(400);
+  const weight = doc.querySelectorAll("li")[1];
+  const btn = [...doc.querySelectorAll("#totr-hlinks button")].find((b) => b.textContent.startsWith("PRICE FILL"));
+  assert.equal(btn.textContent, "PRICE FILL 1");
+  btn.click();
+  await tick(250);
+  assert.equal(weight.querySelector("input.input-money").value, "300");
 });
