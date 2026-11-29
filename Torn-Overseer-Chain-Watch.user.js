@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Chain Watch
 // @namespace    torn-overseer
-// @version      0.36.2
+// @version      0.37.0
 // @description  Watcher-focused chain HUD, docked as an Overseer bar in Torn's sidebar (pop it out for the full panel): zero-lag live drop timer + hits from Torn, opt-in drop/shift alarms (sound/vibrate/flash), active + your-slot highlight, shift signup, and the War Room (reserve targets, claims, war rules) during a war. Read-only — never attacks for you.
 // @author       OverSeerFulgrim, BreadHerring
 // @license      MIT
@@ -4360,7 +4360,7 @@
   // web/src/features/faction/war/room/warRoomModel.ts + warRulesModel.ts + claimJumpModel.ts
   // + reserveAlarmModel.ts, under the same names with a `war` prefix. test/war-room-parity
   // runs both on the same fixtures, so a change on the site that isn't mirrored here fails.
-  const WAR_POLL_MS = 8000; // War tab on screen: the full state (the site polls every 6s)
+  const WAR_POLL_MS = 5000; // War tab on screen: the full state (the site polls every 5s, 2026-11-29)
   const WAR_PEEK_MS = 60000; // otherwise: does a room exist? (no roster, no "in the room")
   const WAR_SCORE_MS = 30000; // the scoreboard, read from Torn with your own key
   const WAR_BARS_MS = 60000; // energy / life shared with Command while the tab is open
@@ -4432,6 +4432,107 @@
   function warReservationSecondsLeft(r, nowMs) {
     const at = new Date(r.expiresAt).getTime();
     return Number.isFinite(at) ? Math.max(0, Math.floor((at - nowMs) / 1000)) : 0;
+  }
+
+  // ── Claim wording (0.37.0) — the site's warRoomModel, docs/rules/war-room.md ─────────
+  /** How long a board row keeps its "Time update" tag after the status check took a stay on. */
+  const WAR_STATUS_UPDATE_ROW_MS = 60000;
+
+  /** "under a minute", "18m", "1h 5m" — for the Time update line. */
+  function warRoughDuration(seconds) {
+    const total = Math.max(0, Math.ceil(seconds));
+    if (total < 60) return "under a minute";
+    const h = Math.floor(total / 3600);
+    const m = Math.ceil((total % 3600) / 60);
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  /**
+   * An abroad claim held while someone flies: { lead, untilMs, tail } (untilMs ticks live),
+   * or null. "~" = a seen take-off, "by" = the latest possible landing.
+   */
+  function warHoldView(r, mine, nowMs) {
+    const h = r && r.hold;
+    if (!h || !(h.landsAt > nowMs / 1000)) return null;
+    const where = h.country ?? "their destination";
+    const pre = h.exact ? "~" : "by ";
+    if (h.kind === "you-landing") {
+      return mine
+        ? { lead: `held until you land in ${where} · ${pre}`, untilMs: h.landsAt * 1000, tail: "" }
+        : { lead: `held while they fly to ${where}`, untilMs: null, tail: "" };
+    }
+    return { lead: `held · target lands in ${where} ${pre}`, untilMs: h.landsAt * 1000, tail: "" };
+  }
+
+  /**
+   * What a claim says after "Yours · " / "Reserved by X · ": checking status → hospital /
+   * jail · out in → held for a flight → "out · 4:59 left" after a held stay → "4:59 left".
+   * `plain` = the ordinary 5-minute timer (the only case that gets "clears when your hit lands").
+   */
+  function warClaimView(card, nowMs) {
+    const r = card.reservation;
+    const nowSec = Math.floor(nowMs / 1000);
+    const waiting = card.secondsLeft != null && card.secondsLeft > 0;
+    if (r.checking === true && !waiting) return { lead: "checking status…", untilMs: null, tail: "", plain: false };
+    if (waiting) {
+      return { lead: `${card.stateKind === "jail" ? "jail" : "hospital"} · out in `, untilMs: (nowSec + card.secondsLeft) * 1000, tail: "", plain: false };
+    }
+    const held = warHoldView(r, card.isMine, nowMs);
+    if (held) return { ...held, plain: false };
+    const at = new Date(r.expiresAt).getTime();
+    return { lead: r.heldStay === true ? "out · " : "", untilMs: Number.isFinite(at) ? at : nowMs, tail: " left", plain: true };
+  }
+
+  function warViewText(v, nowMs) {
+    return v.lead + (v.untilMs != null ? warFormatCountdown((v.untilMs - nowMs) / 1000) : "") + v.tail;
+  }
+
+  function warViewHtml(v, nowMs) {
+    return escapeHtml(v.lead)
+      + (v.untilMs != null ? `<span data-tocw-war-until="${v.untilMs}">${warFormatCountdown((v.untilMs - nowMs) / 1000)}</span>` : "")
+      + escapeHtml(v.tail);
+  }
+
+  /** The My target badge, as the site's myClaimBadge: { lead, untilMs, tail, tone }. */
+  function warMyBadgeView(card, nowMs) {
+    const r = card.reservation;
+    if (r.checking === true) return { lead: "Reserved · checking status…", untilMs: null, tail: "", tone: "other" };
+    const held = warHoldView(r, true, nowMs);
+    if (held) return { ...held, lead: `Reserved · ${held.lead}`, tone: "ready" };
+    if (card.secondsLeft != null && card.secondsLeft > 0) {
+      const nowSec = Math.floor(nowMs / 1000);
+      return { lead: `${card.stateKind === "jail" ? "Jail" : "Hospital"} · out in `, untilMs: (nowSec + card.secondsLeft) * 1000, tail: "", tone: "hosp" };
+    }
+    const left = warReservationSecondsLeft(r, nowMs);
+    const at = new Date(r.expiresAt).getTime();
+    return { lead: `${r.heldStay === true ? "Out" : "Reserved"} · `, untilMs: Number.isFinite(at) ? at : nowMs, tail: " left", tone: left <= 60 ? "jail" : "ready" };
+  }
+
+  /** "Time update" when my claim's 30s status check found the target in hospital / jail after all. */
+  function warStatusUpdateNotice(r, nowMs) {
+    const u = r && r.statusUpdate;
+    if (!r || !u) return null;
+    const left = u.until - nowMs / 1000;
+    if (!(left > 0)) return null;
+    const name = r.targetName ?? `#${r.targetId}`;
+    return {
+      key: `${r.targetId}@${u.at}`,
+      text: `Time update: ${name} is in ${u.kind} — out in ${warRoughDuration(left)}. Your reservation holds until then, plus 5 min.`,
+    };
+  }
+
+  /** "Time update" when the target of my abroad claim takes off: the claim holds until they land. */
+  function warFlightUpdateNotice(r, nowMs) {
+    const h = r && r.hold;
+    if (!r || !h || h.kind !== "target-flight") return null;
+    const left = h.landsAt - nowMs / 1000;
+    if (!(left > 0)) return null;
+    const name = r.targetName ?? `#${r.targetId}`;
+    const where = h.country ?? "somewhere new";
+    return {
+      key: `${r.targetId}@flight@${where}`,
+      text: `Time update: ${name} is flying to ${where} — lands ${h.exact ? "in about" : "within"} ${warRoughDuration(left)}. Your reservation holds until then, plus 5 min.`,
+    };
   }
 
   function warRulesOf(st) {
@@ -4675,10 +4776,20 @@
       }
       let claim = { kind: "free" };
       if (card.reservation) {
-        const left = warFormatCountdown(warReservationSecondsLeft(card.reservation, nowMs));
+        const view = warClaimView(card, nowMs);
+        const update = card.reservation.statusUpdate;
+        const updateAt = update ? new Date(update.at).getTime() : Number.NaN;
+        const fresh = update && Number.isFinite(updateAt) && nowMs - updateAt < WAR_STATUS_UPDATE_ROW_MS;
+        const clears = view.plain && autoResolve ? " · clears when your hit lands" : "";
         claim = card.isMine
-          ? { kind: "mine", text: `Yours · ${left} left${autoResolve ? " · clears when your hit lands" : ""}` }
-          : { kind: "other", text: `Reserved by ${card.reservation.attackerName ?? "someone"} · ${left} left` };
+          ? {
+            kind: "mine",
+            view,
+            text: `Yours · ${warViewText(view, nowMs)}${clears}`,
+            clears,
+            ...(fresh ? { update: `Time update · in ${update.kind}` } : {}),
+          }
+          : { kind: "other", view, text: `Reserved by ${card.reservation.attackerName ?? "someone"} · ${warViewText(view, nowMs)}` };
       }
       const hasRetal = r != null && retalLeft > 0;
       return {
@@ -4936,7 +5047,7 @@
       triedAt: 0, blockedUntil: 0,
       score: null, scoreAt: 0, scoreError: null,
       view: readString(STORE.warView, "all") === "priority" ? "priority" : "all",
-      dismissedReleased: null, dismissedJump: null, dismissedJumper: null,
+      dismissedReleased: null, dismissedJump: null, dismissedJumper: null, dismissedStatus: null, dismissedFlight: null,
       attackNotice: null,
       ff: {}, ffAt: 0, ffIds: "", ffError: null, ffLoading: false,
       firedAlarms: new Set(), stopChirped: false, jumpChirped: null,
@@ -5327,12 +5438,13 @@
         ${row.reserve.ok ? "" : `<div class="tocw-wr-fine">${escapeHtml(row.reserve.reason)}</div>`}
         ${row.reserve.ok && row.reserve.releases ? `<div class="tocw-wr-fine warn">Releases ${escapeHtml(row.reserve.releases)}</div>` : ""}`;
     }
-    const until = new Date(row.reservation.expiresAt).getTime();
+    const view = row.claim.view ?? warClaimView(row, nowMs);
     if (row.claim.kind === "mine") {
       return `<button class="tocw-wr-btn" data-tocw-war-release="${row.id}" ${busy ? "disabled" : ""}>Release</button>
-        <div class="tocw-wr-fine ok">Yours · <span data-tocw-war-until="${until}">${warFormatCountdown((until - nowMs) / 1000)}</span> left</div>`;
+        <div class="tocw-wr-fine ok">Yours · ${warViewHtml(view, nowMs)}${escapeHtml(row.claim.clears ?? "")}</div>
+        ${row.claim.update ? `<div class="tocw-wr-fine warn">${escapeHtml(row.claim.update)}</div>` : ""}`;
     }
-    return `<div class="tocw-wr-fine">Held by <strong>${escapeHtml(row.reservation.attackerName ?? "someone")}</strong> · <span data-tocw-war-until="${until}">${warFormatCountdown((until - nowMs) / 1000)}</span></div>
+    return `<div class="tocw-wr-fine">Held by <strong>${escapeHtml(row.reservation.attackerName ?? "someone")}</strong> · ${warViewHtml(view, nowMs)}</div>
       ${row.canUnreserve ? `<button class="tocw-wr-btn small" data-tocw-war-unreserve="${row.id}" ${busy ? "disabled" : ""} title="End their claim">Unreserve</button>` : ""}`;
   }
 
@@ -5422,12 +5534,17 @@
     const releasedText = released && released.key !== W.dismissedReleased ? released : null;
     const jumped = st.me.jumped && st.me.jumped.id !== W.dismissedJump ? st.me.jumped : null;
     const jumpText = jumped ? warJumpNoticeText(jumped, st.attacks.error == null) : null;
-    const until = myRes ? new Date(myRes.expiresAt).getTime() : 0;
-    const left = myRes ? warReservationSecondsLeft(myRes, nowMs) : 0;
+    const badge = mine && myRes ? warMyBadgeView({ ...mine, reservation: myRes }, nowMs) : null;
+    const statusNote = warStatusUpdateNotice(myRes, nowMs);
+    const statusText = statusNote && statusNote.key !== W.dismissedStatus ? statusNote : null;
+    const flightNote = warFlightUpdateNotice(myRes, nowMs);
+    const flightText = flightNote && flightNote.key !== W.dismissedFlight ? flightNote : null;
     return `<section class="tocw-wr-card" aria-label="My target">
-      <div class="tocw-wr-head"><h3>My target</h3>${mine
-        ? `<span class="tocw-wr-badge ${left <= 60 ? "jail" : "ready"}"><span data-tocw-war-until="${until}">${warFormatCountdown(left)}</span> left</span>`
+      <div class="tocw-wr-head"><h3>My target</h3>${badge
+        ? `<span class="tocw-wr-badge ${badge.tone}">${warViewHtml(badge, nowMs)}</span>`
         : `<span class="tocw-wr-badge other">Nothing reserved</span>`}</div>
+      ${statusText ? `<div class="tocw-wr-alert warn">${escapeHtml(statusText.text)} <button class="tocw-wr-btn small" data-tocw-war-dismiss="status">Dismiss</button></div>` : ""}
+      ${flightText ? `<div class="tocw-wr-alert warn">${escapeHtml(flightText.text)} <button class="tocw-wr-btn small" data-tocw-war-dismiss="flight">Dismiss</button></div>` : ""}
       ${jumpText ? `<div class="tocw-wr-alert ${jumpText.tone}">${escapeHtml(jumpText.text)} <button class="tocw-wr-btn small" data-tocw-war-dismiss="jump">Dismiss</button></div>` : ""}
       ${releasedText ? `<div class="tocw-wr-alert warn">${escapeHtml(releasedText.text)} <button class="tocw-wr-btn small" data-tocw-war-dismiss="released">Dismiss</button></div>` : ""}
       ${rules.reached ? `<div class="tocw-wr-alert stop">Command's stop at ${warFormatPoints(rules.stopAt ?? 0)} points was reached — every claim has ended.</div>` : ""}
@@ -5563,6 +5680,13 @@
         if (what === "jump") W.dismissedJump = st?.me?.jumped?.id ?? null;
         if (what === "jumper") W.dismissedJumper = st?.me?.jumpedSomeone?.id ?? null;
         if (what === "released") W.dismissedReleased = warReleasedNotice(st?.me?.releasedBy)?.key ?? null;
+        if (what === "status" || what === "flight") {
+          const me = st?.me?.playerId;
+          const myRes = (st?.reservations || []).find((r) => r.attackerId === me && r.targetId === st?.me?.targetId)
+            ?? (st?.reservations || []).find((r) => r.attackerId === me);
+          if (what === "status") W.dismissedStatus = warStatusUpdateNotice(myRes, Date.now())?.key ?? null;
+          else W.dismissedFlight = warFlightUpdateNotice(myRes, Date.now())?.key ?? null;
+        }
         render();
       });
     }
@@ -7702,6 +7826,11 @@
         warActivityOf,
         warStateKindOf,
         warReservationSecondsLeft,
+        warClaimView,
+        warMyBadgeView,
+        warStatusUpdateNotice,
+        warFlightUpdateNotice,
+        warRoughDuration,
         warRuleLocks,
         warBuildCards,
         warSwitchCheck,

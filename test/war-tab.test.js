@@ -203,3 +203,59 @@ test("Reserve at the limit switches — and never moves a claim Command assigned
     { targetId: 6, targetName: "Old", assigned: false, createdAt: iso(NOW - 90), expiresAt: iso(NOW + 290) },
   ]), { ok: true, releases: "Old" });
 });
+
+// 0.37.0 — the site's claim wording (docs/rules/war-room.md in torn-overseer-v2).
+test("my claim: checking status, then hospital · out in, then out · m:ss left (0.37.0)", () => {
+  const mine = (r, e1 = {}) => {
+    reset(roomState({
+      enemy: { members: [enemy(1, e1), enemy(2)], fetchedAt: iso(NOW), stale: false, error: null },
+      reservations: [{ targetId: 1, targetName: "E1", attackerId: 100, attackerName: "Me", assigned: false, expiresAt: iso(NOW + 200), ...r }],
+    }));
+    return cw.renderWarTab();
+  };
+  let html = mine({ checking: true });
+  assert.match(html, /Yours · checking status…/);
+  assert.match(html, /Reserved · checking status…/);
+  html = mine({ statusUpdate: { at: iso(NOW - 5), kind: "hospital", until: NOW + 1080 } }, { state: "Hospital", until: NOW + 1080 });
+  assert.match(html, /Yours · hospital · out in <span data-tocw-war-until/);
+  assert.match(html, /Hospital · out in <span/);
+  assert.match(html, /Time update · in hospital/);
+  assert.match(html, /Time update: E1 is in hospital — out in 18m\. Your reservation holds until then, plus 5 min\./);
+  html = mine({ heldStay: true });
+  assert.match(html, /Yours · out · <span data-tocw-war-until="[0-9]+">[0-9:]+<\/span> left/);
+  assert.match(html, /Out · <span/);
+});
+
+test("abroad holds: held until you land, and the target's flight with its Time update (0.37.0)", () => {
+  const nowMs = NOW * 1000;
+  const card = (hold, isMine = true) => ({
+    reservation: { targetId: 1, targetName: "E1", expiresAt: iso(NOW + 200), hold },
+    isMine, secondsLeft: null, stateKind: "travel",
+  });
+  const you = cw.warClaimView(card({ kind: "you-landing", country: "Mexico", landsAt: NOW + 600, exact: true }), nowMs);
+  assert.equal(you.lead, "held until you land in Mexico · ~");
+  const them = cw.warClaimView(card({ kind: "you-landing", country: "Mexico", landsAt: NOW + 600, exact: true }, false), nowMs);
+  assert.equal(them.lead, "held while they fly to Mexico");
+  assert.equal(them.untilMs, null);
+  const flying = cw.warClaimView(card({ kind: "target-flight", country: "Torn", landsAt: NOW + 900, exact: false }), nowMs);
+  assert.equal(flying.lead, "held · target lands in Torn by ");
+  const note = cw.warFlightUpdateNotice(card({ kind: "target-flight", country: "Torn", landsAt: NOW + 900, exact: false }).reservation, nowMs);
+  assert.equal(note.text, "Time update: E1 is flying to Torn — lands within 15m. Your reservation holds until then, plus 5 min.");
+  // A landed flight is no longer held: back to the plain timer.
+  const landed = cw.warClaimView(card({ kind: "target-flight", country: "Torn", landsAt: NOW - 1, exact: true }), nowMs);
+  assert.equal(landed.plain, true);
+  assert.equal(cw.warFlightUpdateNotice(card({ kind: "target-flight", country: "Torn", landsAt: NOW - 1, exact: true }).reservation, nowMs), null);
+});
+
+test("a dismissed Time update stays dismissed (0.37.0)", () => {
+  const st = roomState({
+    enemy: { members: [enemy(1, { state: "Hospital", until: NOW + 600 }), enemy(2)], fetchedAt: iso(NOW), stale: false, error: null },
+    reservations: [{ targetId: 1, targetName: "E1", attackerId: 100, attackerName: "Me", assigned: false, expiresAt: iso(NOW + 900), statusUpdate: { at: iso(NOW - 5), kind: "hospital", until: NOW + 600 } }],
+  });
+  reset(st);
+  assert.match(cw.renderWarTab(), /Time update: E1 is in hospital/);
+  cw.state.war.dismissedStatus = cw.warStatusUpdateNotice(st.reservations[0], Date.now()).key;
+  assert.doesNotMatch(cw.renderWarTab(), /Time update: E1 is in hospital/);
+  assert.equal(cw.warRoughDuration(30), "under a minute");
+  assert.equal(cw.warRoughDuration(3900), "1h 5m");
+});
