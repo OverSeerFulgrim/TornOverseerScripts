@@ -1,4 +1,4 @@
-// Trading script 0.9.8 (WO-134) — Torn's trade "Add items" page, filled from the items picked on
+// Trading script 0.9.9 (WO-134) — Torn's trade "Add items" page, filled from the items picked on
 // Overseer's Best trader card. The page is shaped like Fulgrim's screenshot of 2026-11-29: one row
 // per item with its picture, name, value and a "Qty" box. jsdom + a fake server; no network.
 "use strict";
@@ -23,15 +23,21 @@ const PICK = { traderId: PARTNER, savedAt: new Date().toISOString(), items: [
   { itemId: 3, name: "Not Here", qty: 1, priceEach: 5 },
 ] };
 
-const ROW = (id, name, value) => `<div class="row"><div class="img"><img src="/images/items/${id}/small.png"></div>` +
-  `<div class="name-wrap"><span class="t-overflow">${name}</span></div><div class="price">${value}</div>` +
-  `<div class="amount"><input type="text" placeholder="Qty"></div></div>`;
+// 0.9.9: rows as Torn draws them (captured 2026-11-30): li > thumbnail-wrap · title-wrap ·
+// actions-main-wrap > amount-main-wrap > amount > input.clear-all[name=amount][placeholder=Qty].
+// The first row's picture carries no item id (match by name), the others do.
+const ROW = (id, name, value) => `<li class="clearfix no-mods" data-group="child"><div class="thumbnail-wrap">` +
+  (id === 1196 ? `<img src="/images/v2/blank.png">` : `<img src="/images/items/${id}/large.png">`) + `</div>` +
+  `<div class="title-wrap relative"><div class="name-wrap"><span class="t-overflow">${name}</span></div></div>` +
+  `<div class="actions-main-wrap clearfix"><div class="amount-main-wrap"><div class="used">Unavailable</div>` +
+  `<div class="amount"><input class="clear-all" type="text" name="amount" autocomplete="off" placeholder="Qty" value=""></div>` +
+  `<div class="price">${value}</div></div></div></li>`;
 
 function page({ url = `https://www.torn.com/trade.php#step=addItems&ID=55`, gmExtra = [], pick = PICK } = {}) {
   const html = "<!doctype html><html><head></head><body><div id='trade-container'>" +
-    "<div class='title'>Which items would you like to add to trade?</div><div class='items'>" +
+    "<div class='title'>Which items would you like to add to trade?</div><ul class='items-cont all-items'>" +
     ROW(1196, "Medical Diaper", "$1,250,000") + ROW(2, "Printer x3", "$61,000 | 3x = $183,000") + ROW(9, "Lye", "$14,790") +
-    "</div></div></body></html>";
+    "</ul></div></body></html>";
   const dom = new JSDOM(html, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
   windows.push(w);

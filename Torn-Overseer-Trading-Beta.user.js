@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.8
+// @version      0.9.9
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, fills the items you picked on Overseer's Best trader card into a trade, shows cheaper bazaars on the item market, a Price check on any item and after-fee profit on the stock market. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -2564,28 +2564,35 @@
     const fill = { key: null, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null, note: null };
 
     function addItemRows(scope) {
-      // 0.9.8: start from the amount boxes ("Qty") and climb to the row holding the item's
-      // picture, so it works whether Torn's rows are <li> or <div>.
+      // 0.9.9: Torn's Add items rows, as captured 2026-11-30 —
+      //   li.clearfix > div.thumbnail-wrap · div.title-wrap (the name, "Axe x3")
+      //               · div.actions-main-wrap > div.amount-main-wrap > div.amount > input[name=amount][placeholder=Qty]
+      // The row is the amount box's <li>; the item is its picture's id when it has one, else its name.
       const out = [];
       const seen = new Set();
-      for (const input of scope.querySelectorAll("input[type='text'], input[type='number'], input[type='tel'], input:not([type])")) {
-        if (input.closest("#totr-tradefill, #totr-trade")) continue;
+      for (const input of scope.querySelectorAll("input[name='amount'], input[placeholder='Qty'], input[type='text'], input[type='number'], input[type='tel'], input:not([type])")) {
+        if (input.closest("#totr-tradefill, #totr-trade") || input.type === "checkbox" || input.type === "hidden") continue;
         let row = input.closest("li");
-        if (!row || !row.querySelector("img[src*='/items/']")) {
+        if (!row) {
           row = input.parentElement;
-          for (let i = 0; row && i < 6 && !row.querySelector("img[src*='/items/']"); i++) row = row.parentElement;
+          for (let i = 0; row && i < 6 && !row.querySelector(".title-wrap, img"); i++) row = row.parentElement;
         }
         if (!row || row === scope || seen.has(row)) continue;
-        if (row.querySelectorAll("img[src*='/items/']").length > 1) continue; // climbed past one row
+        if (row.querySelectorAll("input[name='amount'], input[placeholder='Qty']").length > 1) continue; // climbed past one row
         seen.add(row);
-        const img = row.querySelector("img[src*='/items/']");
-        const m = img && String(img.getAttribute("src") || "").match(/\/items\/(\d+)\//);
-        const nameEl = row.querySelector(".name, .name-wrap, [class*='name']") || row;
-        const parsed = parseItemLine(ownText(nameEl).replace(/\$[\d,]+.*$/, "").replace(/Qty\s*$/i, ""));
+        let itemId = null;
+        for (const img of row.querySelectorAll("img")) {
+          const src = [img.getAttribute("src"), img.getAttribute("srcset"), img.getAttribute("data-src")].filter(Boolean).join(" ");
+          const m = src.match(/\/items\/(\d+)\//);
+          if (m) { itemId = Number(m[1]); break; }
+        }
+        const nameEl = row.querySelector(".title-wrap .t-overflow, .title-wrap .name, .title-wrap, .name-wrap, .name") || row;
+        const text = String(nameEl.textContent || "").replace(/\s+/g, " ").replace(/\$[\d,]+.*$/, "").replace(/Qty\s*$/i, "").trim();
+        const parsed = parseItemLine(text);
         const dataMax = Number(input.getAttribute("data-max") || input.getAttribute("max"));
         out.push({
           li: row, input,
-          itemId: m ? Number(m[1]) : null,
+          itemId,
           name: parsed ? parsed.name : "",
           have: Number.isFinite(dataMax) && dataMax > 0 ? dataMax : (parsed && parsed.qty > 1 ? parsed.qty : null),
         });
