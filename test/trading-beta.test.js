@@ -435,8 +435,8 @@ test("resaleFor: market = flip after the 5% fee; bazaar = your sell-list price, 
   // MV 1,000 nets 950; buying at 900 = +50 (5.6%).
   assert.deepEqual(tr.resaleFor("market", 900, 1000, null), { profit: 50, pct: (50 / 900) * 100, via: "market" });
   assert.deepEqual(tr.resaleFor(null, 900, 1000, null), { profit: 50, pct: (50 / 900) * 100, via: "market" });
-  // Bazaar ignores MV: sell list 1,000 against 900 = +100, no fee.
-  assert.deepEqual(tr.resaleFor("bazaar", 900, 5000, 1000), { profit: 100, pct: (100 / 900) * 100, via: "bazaar" });
+  // Bazaar: sell list 1,000 against 900 = +100, no fee (MV 5,000 is above it, so nothing is capped).
+  assert.deepEqual(tr.resaleFor("bazaar", 900, 5000, 1000), { profit: 100, pct: (100 / 900) * 100, via: "bazaar", at: 1000, capped: false });
   assert.equal(tr.resaleFor("bazaar", 900, 5000, null), null);       // no sell-list price
   assert.equal(tr.resaleFor("bazaar", 1000, null, 1010), null);       // +1.0% is under the 1.5% bar
   assert.equal(tr.resaleFor("bazaar", 1, null, 1000), null);          // $1 display listing
@@ -450,13 +450,18 @@ test("resaleVerdict (WO-80, 0.8.28): a sell-list price far over the cheapest baz
   const v = tr.resaleVerdict({ mode: "bazaar", ask: 399, marketValue: 383, sellAt: 510, market, stock: null }, now);
   assert.equal(v, null);
   // Within 10% of the cheapest: the green resale stays.
-  const near = tr.resaleVerdict({ mode: "bazaar", ask: 340, marketValue: 383, sellAt: 395, market, stock: null }, now);
+  // (resaleCap 395: the sell rule's own price, MV + 3%, so the whole target counts — WO-138.)
+  const near = tr.resaleVerdict({ mode: "bazaar", ask: 340, marketValue: 383, sellAt: 395, resaleCap: 395, market, stock: null }, now);
   assert.equal(near.kind, "resale");
   assert.equal(near.label, "resell +$55 (16.2%)");
   assert.match(near.title, /\+7\.0% vs cheapest bazaar \$369/);
   // No verdict possible (stale snapshot): still green, but says the cheapest listing is unchecked.
-  const stale = tr.resaleVerdict({ mode: "bazaar", ask: 399, marketValue: 383, sellAt: 510, market: { ...market, capturedAt: "2026-11-07T10:00:00Z" }, stock: null }, now);
+  // 0.9.6 (WO-138): counted at market value ($383), never at the $510 target — so $399 is no deal
+  // at all, and $340 is +$43.
+  assert.equal(tr.resaleVerdict({ mode: "bazaar", ask: 399, marketValue: 383, sellAt: 510, market: { ...market, capturedAt: "2026-11-07T10:00:00Z" }, stock: null }, now), null);
+  const stale = tr.resaleVerdict({ mode: "bazaar", ask: 340, marketValue: 383, sellAt: 510, market: { ...market, capturedAt: "2026-11-07T10:00:00Z" }, stock: null }, now);
   assert.equal(stale.kind, "resale");
+  assert.equal(stale.label, "resell +$43 (12.6%)");
   assert.match(stale.title, /sell-list price \$510/);
   // Market mode never looks at the sell list.
   const mk = tr.resaleVerdict({ mode: "market", ask: 300, marketValue: 383, sellAt: 510, market, stock: null }, now);
@@ -618,11 +623,13 @@ test("resaleVerdict (WO-89): a stale high target no longer hides a real resale; 
   const market = { cheapest: 250, bazaarAverage: 270, listings: 10, capturedAt: "2026-11-08T21:50:00Z", weekCheapest: 255, yesterdayCheapest: 252 };
   // Roses: target $280 is +12% over the $250 low and no market exit beats $255 → no chip (0.8.28).
   assert.equal(tr.resaleVerdict({ mode: "bazaar", ask: 255, marketValue: 286, sellAt: 280, market, stock: null, quote: { avgCost: null, avgCostQty: 0 } }, now), null);
-  // Wreath: same stale target, but the item market pays $350 after fee → green, says where.
+  // Wreath: same stale target, but the item market still pays → green, says where. 0.9.6 (WO-138):
+  // the item market's $369 low is an asking price 50% over the $246 market value, so the exit
+  // counts market value ($233 after fee), not $350.
   const wreath = tr.resaleVerdict({ mode: "bazaar", ask: 200, marketValue: 246, sellAt: 240, market: { ...market, cheapest: 200, weekCheapest: 205, yesterdayCheapest: 203 }, stock: null, quote: null, itemMarketLow: 369 }, now);
   assert.equal(wreath.kind, "resale");
-  assert.equal(wreath.label, "resell +$150 (75.0%)");
-  assert.match(wreath.title, /item market at its low \$369/);
+  assert.equal(wreath.label, "resell +$33 (16.5%)");
+  assert.match(wreath.title, /item market at \$246, about what it sells for/);
   assert.match(wreath.title, /sell-list price \$240/);
   assert.equal(tr.verdictIsGreen(wreath), true);
   // Below your cost: you hold 12 at $265, listing $230 (13% under) → green buy prompt, before any target warning.
@@ -812,7 +819,9 @@ test("resaleVerdict (0.8.31): a bazaar resale is judged against the live floor, 
   const now = Date.parse("2026-11-26T12:20:00Z");
   const market = { cheapest: 26984, bazaarAverage: 28000, listings: 20, capturedAt: "2026-11-26T11:00:00Z", weekCheapest: 26500, yesterdayCheapest: 26800 };
   const base = { mode: "bazaar", ask: 23000, marketValue: 22278, sellAt: 22650, market, stock: null, quote: null };
-  assert.equal(tr.resaleVerdict(base, now).kind, "resale"); // snapshot alone: the old answer
+  // 0.9.6 (WO-138): the $26,984 snapshot is over the $22,278 market value, so even with no live
+  // read it is no resale (until 0.9.5 the snapshot alone still read green).
+  assert.equal(tr.resaleVerdict(base, now), null);
   assert.equal(tr.resaleVerdict({ ...base, itemMarketLow: 22278, bazaarLow: 27200 }, now), null);
   // The cap: a bazaar exit never sits above the item-market low.
   const r = tr.realisticResale(20000, { market, itemMarketLow: 22278, bazaarLow: 27200 }, now);
@@ -1039,4 +1048,40 @@ test("0.9.3 waitGate: a new flag waits for a LATER bazaar read; floor never wait
   assert.equal(seen[5], undefined); assert.equal(g.changed, true);
   assert.equal(tr.waitGate({}, 6, { kind: "floor", off: true }, read1, true).verdict.off, true);
   assert.equal(tr.waitGate({}, 7, v, read1, false).verdict.off, true);
+});
+
+test("0.9.6 (WO-138): a resale never counts more than market value — asking prices are not sale prices", () => {
+  // Diesel, 2026-11-26: market value $7,142, people buying at ~$7,100. A bazaar listed 25 at $8,117
+  // while the next bazaars asked ~$9,000, and the sell list sat $1 under them. Read "resell" green.
+  const now = Date.parse("2026-11-26T14:09:00Z");
+  const market = { cheapest: 8998, bazaarAverage: 9400, listings: 35, capturedAt: "2026-11-26T13:40:00Z", weekCheapest: 7100, yesterdayCheapest: 7985 };
+  const diesel = { mode: "bazaar", marketValue: 7142, resaleCap: 7142, market, stock: null, quote: null };
+  assert.equal(tr.resaleVerdict({ ...diesel, ask: 8117, sellAt: 8997 }, now), null);
+  // …nor through the item market, whose low was an asking price too.
+  assert.equal(tr.resaleVerdict({ ...diesel, ask: 8400, sellAt: 8997, itemMarketLow: 9500 }, now), null);
+  // A listing really under market value is still a deal, counted at market value — not at $8,997.
+  const cheap = tr.resaleVerdict({ ...diesel, ask: 6500, sellAt: 8997 }, now);
+  assert.equal(cheap.kind, "resale");
+  assert.equal(cheap.label, "resell +$642 (9.9%)");
+  assert.match(cheap.title, /about what it sells for/);
+  // Held at your floor (you paid over the market): the floor is not a resale price either.
+  assert.equal(tr.resaleVerdict({ ...diesel, ask: 7398, sellAt: 7908, market: { ...market, cheapest: 7398 } }, now), null);
+
+  // The cap is the sell rule's own price when that is above market value (MV + 5% here).
+  assert.deepEqual(tr.resaleFor("bazaar", 1000, 1000, 1050, 1050), { profit: 50, pct: 5, via: "bazaar", at: 1050, capped: false });
+  // No cap from the server (older server): market value. No market value either: no cap.
+  assert.equal(tr.resaleFor("bazaar", 1000, 1000, 1300), null);
+  assert.equal(tr.resaleFor("bazaar", 1000, null, 1300).profit, 300);
+  assert.equal(tr.resaleCapFor(null, 500), 500);
+  assert.equal(tr.resaleCapFor(600, 500), 600);
+  assert.equal(tr.resaleCapFor(null, null), null);
+
+  // realisticResale: both exits stop at the cap and say so.
+  const r = tr.realisticResale(6000, { market, itemMarketLow: 9500, cap: 7142 }, now);
+  assert.equal(r.via, "bazaar_low");
+  assert.equal(r.at, 7142);
+  assert.equal(r.capped, "market_value");
+  assert.equal(tr.realisticResale(7000, { market, itemMarketLow: 9500, cap: 7142 }, now), null); // +2% < 5%
+  // Under the cap nothing changes.
+  assert.equal(tr.realisticResale(6000, { market: { ...market, cheapest: 6900 }, cap: 7142 }, now).at, 6900);
 });

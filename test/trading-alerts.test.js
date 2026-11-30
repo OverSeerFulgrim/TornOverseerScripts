@@ -48,10 +48,21 @@ function page({ status = 200, body = DEALS, url = "https://www.torn.com/gym.php"
 }
 
 const tick = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+/** Wait until `fn()` is truthy (polling), at most `ms`. The first page of a run pays jsdom's
+ *  cold parse of the whole script, which a fixed 150 ms did not always cover on a busy CI
+ *  runner (the publish job's one known flake, 2026-11-30). */
+async function waitFor(fn, ms = 4000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { if (fn()) return; } catch { /* not there yet */ }
+    await tick(50);
+  }
+}
 
 test("a subscriber gets the eye with a count and the $ button on any page", async () => {
   const { doc, calls } = page();
   await tick();
+  await waitFor(() => doc.getElementById("totr-eye").querySelector(".totr-badge").textContent === "2" && doc.getElementById("totr-fab"));
   const eye = doc.getElementById("totr-eye");
   assert.ok(eye, "eye added to the Information icons");
   assert.equal(eye.parentElement.className, "status-icons___abc");

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.4
+// @version      0.9.6
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -135,6 +135,52 @@
     const step = params.get("step") || "";
     const id = Number(params.get("ID") || params.get("id"));
     return { step, tradeId: Number.isSafeInteger(id) && id > 0 ? id : null };
+  }
+
+  /** 0.9.5 (WO-134): trade.php#step=start&userID=123 → 123 (the partner of a trade being started), else null. */
+  function parseTradeUser(hash) {
+    const params = new URLSearchParams(String(hash || "").replace(/^#\/?/, ""));
+    const id = Number(params.get("userID") || params.get("userId") || params.get("XID"));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  }
+
+  /** 0.9.5 (WO-134): how long "the trade you just started from the Best trader card" is remembered. */
+  const TRADE_TARGET_MS = 30 * 60000;
+  /** The remembered trade partner when still fresh, else null. */
+  function tradeTargetFor(stored, nowMs) {
+    if (!stored || typeof stored !== "object") return null;
+    const id = Number(stored.traderId);
+    const at = Number(stored.at);
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(at) || nowMs - at > TRADE_TARGET_MS || at > nowMs + 60000) return null;
+    return id;
+  }
+
+  /** "Add items" step names Torn has used (case aside). VERIFY against a captured page. */
+  function isAddItemsStep(step) {
+    return /^add_?items?$/i.test(String(step || ""));
+  }
+
+  /**
+   * 0.9.5 (WO-134): which saved pick item an Add items row is — by the item image's id when the
+   * row has one, else by name (case and spacing aside). Null when it is not in the pick.
+   */
+  function pickForRow(row, items) {
+    const list = Array.isArray(items) ? items : [];
+    if (row && Number.isSafeInteger(row.itemId) && row.itemId > 0) {
+      const byId = list.find((p) => Number(p.itemId) === row.itemId);
+      if (byId) return byId;
+    }
+    const name = String((row && row.name) || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!name) return null;
+    return list.find((p) => String(p.name || "").replace(/\s+/g, " ").trim().toLowerCase() === name) || null;
+  }
+
+  /** The amount to type: the picked qty, never over what Torn says you have (when it says). */
+  function tradeFillQty(qty, have) {
+    const q = Number(qty);
+    if (!Number.isFinite(q) || q <= 0) return 0;
+    const h = Number(have);
+    return Math.floor(Number.isFinite(h) && h > 0 ? Math.min(q, h) : q);
   }
 
   /** "Xanax x40" → { name: "Xanax", qty: 40 }; "Pair of Ice Skates" → qty 1. */
@@ -580,7 +626,7 @@
   // 20 s timeout plus a 30 s pause. Reads now give up after 10 s and ask once more straight away,
   // and your bazaar page keeps the last sell-list prices it saw so a lost call isn't a blank page.
   /** Reads that are safe to send twice. Anything that writes is never retried on a timeout. */
-  const RETRY_READS = new Set(["sell_prices", "quote", "price_check", "deals", "stock_stats", "price_trade", "hello", "items"]);
+  const RETRY_READS = new Set(["sell_prices", "quote", "price_check", "deals", "stock_stats", "price_trade", "hello", "items", "trade_pick"]);
   const FIRST_TRY_MS = 10_000;
   function isTimeoutError(err) { return /^Timed out calling /.test(String((err && err.message) || "")); }
   /**
@@ -725,16 +771,31 @@
     if (notSellingLine(stock, nowMs)) return null;
     return Math.round((price / marketValue) * 100);
   }
+  /**
+   * 0.9.6 (WO-138): the most a bazaar resale may count — `resaleCap` from `sell_prices` (market
+   * value, or your sell rule's own price when that is higher), else market value, else null (no
+   * cap known). Other bazaars' ASKING prices and a sell-list price lifted by your floor or the
+   * undercut are not what an item sells for: Diesel (MV $7,142) read "resell" at $8,117 because
+   * the next bazaars asked $9,000. Pure.
+   */
+  function resaleCapFor(resaleCap, marketValue) {
+    const c = Number(resaleCap);
+    if (Number.isFinite(c) && c > 0) return c;
+    const mv = Number(marketValue);
+    return Number.isFinite(mv) && mv > 0 ? mv : null;
+  }
   /** The resale chip for a listing at `askPrice`, or null when there is none worth showing. */
-  function resaleFor(mode, askPrice, marketValue, sellAt) {
+  function resaleFor(mode, askPrice, marketValue, sellAt, resaleCap) {
     if (mode === "trade") return null;
     if (mode === "bazaar") {
       const ask = Number(askPrice);
-      const sell = Number(sellAt);
-      if (!Number.isFinite(ask) || ask <= 1 || !Number.isFinite(sell) || sell <= 0) return null;
+      const target = Number(sellAt);
+      if (!Number.isFinite(ask) || ask <= 1 || !Number.isFinite(target) || target <= 0) return null;
+      const cap = resaleCapFor(resaleCap, marketValue);
+      const sell = cap != null ? Math.min(target, cap) : target;
       const profit = sell - ask;
       const pct = (profit / ask) * 100;
-      return profit > 0 && pct >= MIN_FLIP_PCT ? { profit, pct, via: "bazaar" } : null;
+      return profit > 0 && pct >= MIN_FLIP_PCT ? { profit, pct, via: "bazaar", at: sell, capped: sell < target } : null;
     }
     const flip = flipAtMarket(askPrice, marketValue);
     return flip ? { ...flip, via: "market" } : null;
@@ -756,11 +817,17 @@
    * `itemMarketLow` caps it too (`capped: "item_market"`). A $23,000 bazaar listing with the item
    * market at $22,278 used to read "resell +$3,984" off a $26,984 snapshot.
    */
-  function realisticResale(ask, { market, itemMarketLow, bazaarLow }, nowMs) {
+  function realisticResale(ask, { market, itemMarketLow, bazaarLow, cap }, nowMs) {
     const a = Number(ask);
     if (!Number.isFinite(a) || a <= 1) return null;
     const out = [];
-    const low = Number(itemMarketLow);
+    // 0.9.6 (WO-138): neither exit counts more than `cap` (market value / your rule price) — the
+    // cheapest bazaar and the item-market low are asking prices, and above market value they are
+    // prices nobody is paying.
+    const top = Number(cap);
+    const capKnown = Number.isFinite(top) && top > 0;
+    const rawLow = Number(itemMarketLow);
+    const low = capKnown && Number.isFinite(rawLow) && rawLow > top ? top : rawLow;
     const imKnown = Number.isFinite(low) && low > 1;
     let base = null;
     if (market) {
@@ -773,12 +840,14 @@
     const live = Number(bazaarLow);
     if (Number.isFinite(live) && live > 1) base = base == null ? live : Math.min(base, live);
     if (base != null) {
+      const overCap = capKnown && base > top;
+      if (overCap) base = top;
       const at = imKnown ? Math.min(base, low) : base;
-      out.push({ via: "bazaar_low", at, net: at, profit: at - a, capped: imKnown && low < base ? "item_market" : null });
+      out.push({ via: "bazaar_low", at, net: at, profit: at - a, capped: imKnown && low < base ? "item_market" : overCap ? "market_value" : null });
     }
     if (imKnown) {
       const net = netAfterFee(low);
-      if (net != null) out.push({ via: "item_market", at: low, net, profit: net - a });
+      if (net != null) out.push({ via: "item_market", at: low, net, profit: net - a, capped: low < rawLow ? "market_value" : null });
     }
     let best = null;
     for (const r of out) {
@@ -862,11 +931,12 @@
    * `market` is the MC-3 snapshot carried by `sell_prices`; `stock` the quote's holding; `quote`
    * the light quote (avgCost/avgCostQty); `itemMarketLow` a live Torn item-market low or null. Pure.
    */
-  function resaleVerdict({ mode, ask, marketValue, sellAt, market, stock, quote, itemMarketLow, bazaarLow }, nowMs) {
-    const resale = resaleFor(mode, ask, marketValue, sellAt);
+  function resaleVerdict({ mode, ask, marketValue, sellAt, resaleCap, market, stock, quote, itemMarketLow, bazaarLow }, nowMs) {
+    const resale = resaleFor(mode, ask, marketValue, sellAt, resaleCap);
+    const cap = resaleCapFor(resaleCap, marketValue);
     const vs = mode === "bazaar" ? vsCheapest(sellAt, market, nowMs) : null;
     const vsLine = vs && vs.label ? `your sell-list price ${fmtMoney(sellAt)} ${vs.label} ${vs.title}` : (mode === "bazaar" && Number(sellAt) > 0 ? `your sell-list price ${fmtMoney(sellAt)} · cheapest listing unchecked` : "");
-    const resaleLine = resale ? (resale.via === "bazaar" ? `${resaleLabel(resale)} at your sell-list price ${fmtMoney(sellAt)} (no fee in a bazaar)` : `${resaleLabel(resale)} resold at market value ${fmtMoney(marketValue)} after Torn's 5% fee`) : "";
+    const resaleLine = resale ? (resale.via === "bazaar" ? (resale.capped ? `${resaleLabel(resale)} at ${fmtMoney(resale.at)}, about what it sells for (no fee in a bazaar) · your sell-list price ${fmtMoney(sellAt)} is above that and isn't counted` : `${resaleLabel(resale)} at your sell-list price ${fmtMoney(sellAt)} (no fee in a bazaar)`) : `${resaleLabel(resale)} resold at market value ${fmtMoney(marketValue)} after Torn's 5% fee`) : "";
     const stuck = notSellingLine(stock, nowMs);
     if (stuck) return null;
     // 0.8.31: a live floor (the item-market low, or a live bazaar listing) more than 10% under your
@@ -876,11 +946,11 @@
     const targetHigh = Boolean(vs && vs.band === "far_above") || floorLow;
     if (resale && !targetHigh) return { kind: "resale", label: resaleLabel(resale), title: [resaleLine, vsLine].filter(Boolean).join(" · "), resale, vs };
     if (mode === "bazaar") {
-      const real = realisticResale(ask, { market, itemMarketLow, bazaarLow }, nowMs);
+      const real = realisticResale(ask, { market, itemMarketLow, bazaarLow, cap }, nowMs);
       if (real) {
         const where = real.via === "bazaar_low"
-          ? (real.capped === "item_market" ? `in your bazaar at the item-market low ${fmtMoney(real.at)} (no fee)` : `matching the cheapest bazaar ${fmtMoney(real.at)} (no fee)`)
-          : `on the item market at its low ${fmtMoney(real.at)} → ${fmtMoney(real.net)} after Torn's 5% fee`;
+          ? (real.capped === "item_market" ? `in your bazaar at the item-market low ${fmtMoney(real.at)} (no fee)` : real.capped === "market_value" ? `in your bazaar at ${fmtMoney(real.at)}, about what it sells for (no fee) · other bazaars ask more, which isn't counted` : `matching the cheapest bazaar ${fmtMoney(real.at)} (no fee)`)
+          : (real.capped === "market_value" ? `on the item market at ${fmtMoney(real.at)}, about what it sells for → ${fmtMoney(real.net)} after Torn's 5% fee · listings there ask more, which isn't counted` : `on the item market at its low ${fmtMoney(real.at)} → ${fmtMoney(real.net)} after Torn's 5% fee`);
         const r = { profit: real.profit, pct: real.pct, via: "bazaar", real };
         return { kind: "resale", label: resaleLabel(r), title: [`${resaleLabel(r)} ${where}`, targetHigh ? vsLine : ""].filter(Boolean).join(" · "), resale: r, vs };
       }
@@ -2470,9 +2540,120 @@
       if (link) link.click();
     }
 
+    // --- Add items: fill the amounts picked on the site's Best trader card (0.9.5, WO-134) ----
+    // The site's Trade now saves the items you ticked for that trader; here they are typed into
+    // Torn's amount boxes. Nothing is pressed: you check the amounts and press Change yourself.
+    // VERIFY: the Add items markup has not been captured yet — rows are found by any list item
+    // holding an amount box, and matched by the item image's id or the item name.
+    const fill = { key: null, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null };
+
+    function addItemRows(scope) {
+      const out = [];
+      for (const li of scope.querySelectorAll("li")) {
+        if (li.closest("#totr-tradefill, #totr-trade")) continue;
+        const input = li.querySelector("input[type='text'], input[type='number'], input[type='tel'], input:not([type])");
+        if (!input || li.querySelector("li input")) continue; // the innermost row only
+        const img = li.querySelector("img[src*='/items/']");
+        const m = img && String(img.getAttribute("src") || "").match(/\/items\/(\d+)\//);
+        const nameEl = li.querySelector(".name, .name-wrap, [class*='name']") || li;
+        const parsed = parseItemLine(ownText(nameEl).replace(/\$[\d,]+.*$/, ""));
+        const dataMax = Number(input.getAttribute("data-max") || input.getAttribute("max"));
+        out.push({
+          li, input,
+          itemId: m ? Number(m[1]) : null,
+          name: parsed ? parsed.name : "",
+          have: Number.isFinite(dataMax) && dataMax > 0 ? dataMax : (parsed && parsed.qty > 1 ? parsed.qty : null),
+        });
+      }
+      return out;
+    }
+
+    function clearInput(input) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    function renderFill(scope, partnerId) {
+      let banner = document.getElementById("totr-tradefill");
+      const pick = fill.pick;
+      if (fill.hidden || (!pick && !fill.error)) { if (banner) banner.remove(); return; }
+      if (!banner) {
+        banner = el("div", { id: "totr-tradefill", class: "totr" });
+        scope.prepend(banner);
+      }
+      const head = el("div", { class: "totr-head" }, el("span", { class: "totr-pill" }, "Overseer"), el("span", { class: "totr-pill" }, `v${VERSION} beta`));
+      const body = el("div", { class: "totr-body" });
+      if (fill.error) {
+        body.append(el("div", { class: "totr-error" }, `Couldn't read the items you picked for this trader: ${fill.error}`));
+      } else if (fill.cleared) {
+        body.append(el("div", { class: "totr-muted" }, "Amounts cleared. They won't be filled again for this trade."));
+      } else {
+        const lines = [...fill.filled.values()];
+        const units = lines.reduce((t, l) => t + l.qty, 0);
+        const total = lines.reduce((t, l) => t + l.qty * (Number(l.priceEach) || 0), 0);
+        body.append(el("div", { class: "totr-title" }, lines.length
+          ? `Filled ${lines.length} item${lines.length === 1 ? "" : "s"} · ${units.toLocaleString("en-US")} units${total > 0 ? ` · ${fmtMoney(total)}` : ""}`
+          : "None of the items you picked are on this page yet"));
+        body.append(el("div", { class: "totr-muted" }, `From the items you ticked for trader [${partnerId}] on Overseer's Best trader card. Check the amounts, then press Torn's Change yourself — the script never submits the trade.`));
+        const missing = pick.items.filter((p) => !fill.filled.has(p.itemId));
+        if (missing.length && lines.length) body.append(el("div", { class: "totr-muted" }, `Not found on this page (try the other item tabs): ${missing.map((p) => p.name || `#${p.itemId}`).join(", ")}`));
+        body.append(el("div", { class: "totr-actions" },
+          lines.length ? el("button", { class: "totr-btn", type: "button", onclick: () => {
+            for (const l of fill.filled.values()) if (l.input && l.input.isConnected) clearInput(l.input);
+            fill.filled.clear();
+            fill.cleared = true;
+            renderFill(scope, partnerId);
+          } }, "Clear amounts") : null,
+          el("button", { class: "totr-btn", type: "button", onclick: () => { fill.hidden = true; renderFill(scope, partnerId); } }, "Hide")));
+      }
+      banner.replaceChildren(head, body);
+    }
+
+    async function addItemsFill(scope, tradeId) {
+      const partner = readPartner(scope).partnerId || tradeTargetFor(gmGet("totr_trade_target", null), Date.now());
+      if (!partner) return;
+      const key = `${tradeId || "new"}:${partner}`;
+      if (fill.key !== key) Object.assign(fill, { key, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null });
+      if (fill.pick === undefined) {
+        if (fill.loading || !(prefs().tornKey || prefs().sessionToken)) return;
+        fill.loading = true;
+        try {
+          const res = await callTrader("trade_pick", { traderId: partner });
+          fill.pick = res && res.pick && Array.isArray(res.pick.items) && res.pick.items.length ? res.pick : null;
+        } catch (err) {
+          fill.pick = null;
+          fill.error = /Unknown action/i.test(String(err && err.message)) ? null : (err && err.message) || String(err);
+        } finally {
+          fill.loading = false;
+        }
+      }
+      if (fill.pick && !fill.cleared && !fill.hidden) {
+        for (const row of addItemRows(scope)) {
+          const p = pickForRow(row, fill.pick.items);
+          if (!p) continue;
+          const done = fill.filled.get(p.itemId);
+          if (done && done.input === row.input && String(row.input.value) === String(done.qty)) continue;
+          const qty = tradeFillQty(p.qty, row.have);
+          if (qty > 0 && setNativeValue(row.input, qty)) fill.filled.set(p.itemId, { ...p, qty, input: row.input });
+        }
+      }
+      renderFill(scope, partner);
+    }
+
     function onRoute() {
       const { step, tradeId } = parseTradeHash(location.hash);
+      // 0.9.5 (WO-134): remember who a trade is being started with, for the Add items fill.
+      if (step === "start") {
+        const target = parseTradeUser(location.hash);
+        if (target) gmSet("totr_trade_target", { traderId: target, at: Date.now() });
+      }
       const root = document.querySelector(SEL.container);
+      if (isAddItemsStep(step)) {
+        addItemsFill(root || document.body, tradeId).catch((err) => console.warn("[Overseer Trading]", err));
+        return;
+      }
       if (!root) return;
       if (step === "addmoney") {
         // Offer, don't auto-fill: one button beside Torn's input. VERIFY placement.
@@ -3440,16 +3621,18 @@
   }
   // Bazaar mode's resale price: your sell-list price, from `sell_prices` (100 ids a call).
   // 0.7.15: keeps the MC-3 `market` snapshot too, so the resale chip can check the cheapest listing.
-  const sellAtCache = new Map(); // itemId → { sellAt, market } | null
+  const sellAtCache = new Map(); // itemId → { sellAt, market, resaleCap } | null
   const sellAtOf = (id) => { const v = sellAtCache.get(id); return v ? v.sellAt : null; };
   const sellMarketOf = (id) => { const v = sellAtCache.get(id); return v ? v.market : null; };
+  // 0.9.6 (WO-138): the most a resale chip may count for the item (null from an older server).
+  const resaleCapOf = (id) => { const v = sellAtCache.get(id); return v ? v.resaleCap : null; };
   async function loadSellAt(ids) {
     const want = [...new Set(ids)].filter((id) => !sellAtCache.has(id));
     for (let i = 0; i < want.length; i += 100) {
       const chunk = want.slice(i, i + 100);
       try {
         const res = await callTrader("sell_prices", { itemIds: chunk });
-        for (const it of (res && res.items) || []) sellAtCache.set(it.itemId, it.sellAt != null ? { sellAt: Number(it.sellAt), market: it.market || null } : null);
+        for (const it of (res && res.items) || []) sellAtCache.set(it.itemId, it.sellAt != null ? { sellAt: Number(it.sellAt), market: it.market || null, resaleCap: Number(it.resaleCap) > 0 ? Number(it.resaleCap) : null } : null);
       } catch { return false; } // leave uncached; the next scan retries
       for (const id of chunk) if (!sellAtCache.has(id)) sellAtCache.set(id, null);
     }
@@ -3597,7 +3780,7 @@
       // 0.8.31: judged against the live floor on this page — the other bazaars in this strip and
       // the item market's cheapest listing — not only the (up to 3 h old) bazaar snapshot.
       const others = (d.bazaars || []).filter((x) => x !== b && Number(x.price) > 1).map((x) => Number(x.price));
-      const v = resaleVerdict({ mode, ask: b.price, marketValue: d.marketValue, sellAt: sellAtOf(current.itemId), market: sellMarketOf(current.itemId), stock: d.stock, quote: d,
+      const v = resaleVerdict({ mode, ask: b.price, marketValue: d.marketValue, sellAt: sellAtOf(current.itemId), resaleCap: resaleCapOf(current.itemId), market: sellMarketOf(current.itemId), stock: d.stock, quote: d,
         bazaarLow: others.length ? Math.min(...others) : null, itemMarketLow: itemMarketLowOnPage() }, Date.now());
       return v ? el("span", { class: "totr-chip totr-chip--ok", title: v.title }, v.label) : null;
     }
@@ -3684,7 +3867,7 @@
         // 0.8.28: only deals are marked — a high sell-list target or stuck stock gets no outline.
         // 0.8.8 (WO-89): the tile price IS the item-market low, so no item-market resale here; the
         // bazaar low and "below your cost" still apply.
-        const v = deal ? null : resaleVerdict({ mode, ask: t.price, marketValue: q && q.marketValue, sellAt: sellAtOf(t.itemId), market: sellMarketOf(t.itemId), stock: q && q.stock, quote: q }, Date.now());
+        const v = deal ? null : resaleVerdict({ mode, ask: t.price, marketValue: q && q.marketValue, sellAt: sellAtOf(t.itemId), resaleCap: resaleCapOf(t.itemId), market: sellMarketOf(t.itemId), stock: q && q.stock, quote: q }, Date.now());
         const sig = deal ? `d${t.price}:${buyAt}` : v ? `v${t.price}:${v.kind}:${v.label}` : "";
         if ((t.li.dataset.totrDeal || "") === sig) continue;
         t.li.dataset.totrDeal = sig;
@@ -3841,7 +4024,7 @@
       if (q.buyPrice != null && c.price < q.buyPrice) return false;           // already blue
       if (!(q.marketValue > 0) || c.price > q.marketValue * 0.9) return false; // not cheap vs MV
       if (notSellingLine(q.stock, Date.now())) return false;                   // HOLD wins anyway
-      const v = resaleVerdict({ mode, ask: c.price, marketValue: q.marketValue, sellAt: sellAtOf(c.itemId), market: sellMarketOf(c.itemId), stock: q.stock, quote: q }, Date.now());
+      const v = resaleVerdict({ mode, ask: c.price, marketValue: q.marketValue, sellAt: sellAtOf(c.itemId), resaleCap: resaleCapOf(c.itemId), market: sellMarketOf(c.itemId), stock: q.stock, quote: q }, Date.now());
       return !verdictIsGreen(v);
     }
     async function loadItemMarketLows(list) {
@@ -3914,7 +4097,7 @@
         let label = null; let cls = null;
         // 0.8.28: buy pages only point at deals — blue under your buy, green resale / below your cost.
         // A high sell-list target or stuck stock shows nothing here (fix those on Overseer).
-        const v = resaleVerdict({ mode, ask: c.price, marketValue: q.marketValue, sellAt: sellAtOf(c.itemId), market: sellMarketOf(c.itemId), stock: q.stock, quote: q, itemMarketLow: imLowOf(c.itemId) }, Date.now());
+        const v = resaleVerdict({ mode, ask: c.price, marketValue: q.marketValue, sellAt: sellAtOf(c.itemId), resaleCap: resaleCapOf(c.itemId), market: sellMarketOf(c.itemId), stock: q.stock, quote: q, itemMarketLow: imLowOf(c.itemId) }, Date.now());
         let title = null;
         // 0.7.12: under your buy is BLUE on every page (it was green here, blue on the grid).
         if (q.buyPrice != null && c.price < q.buyPrice) { label = "UNDER YOUR BUY"; cls = "buy"; title = notSellingLine(q.stock, Date.now()) || null; }
@@ -5243,7 +5426,7 @@
 
   if (!IS_BROWSER) {
     if (typeof module === "object" && module && module.exports) {
-      module.exports = { mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
+      module.exports = { parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
     }
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
