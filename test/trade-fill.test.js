@@ -46,3 +46,14 @@ test("tradeFillQty never types more than Torn says you have", () => {
   assert.equal(tr.tradeFillQty(0, 10), 0);
   assert.equal(tr.tradeFillQty("x", 10), 0);
 });
+
+test("rememberTradePartner / tradePartnerFor keep 2 hours, newest 30", () => {
+  const now = 1_800_000_000_000;
+  let map = tr.rememberTradePartner(null, 55, 7, now);
+  assert.equal(tr.tradePartnerFor(map, 55, now + 60_000), 7);
+  assert.equal(tr.tradePartnerFor(map, 55, now + 3 * 3600_000), null);
+  assert.equal(tr.tradePartnerFor(map, 56, now), null);
+  for (let i = 0; i < 40; i++) map = tr.rememberTradePartner(map, 100 + i, 1, now + i);
+  assert.equal(Object.keys(map).length, 30);
+  assert.equal(tr.rememberTradePartner({ 1: { id: "x", at: now } }, 0, 5, now)["1"], undefined);
+});

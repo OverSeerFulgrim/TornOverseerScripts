@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.7
+// @version      0.9.8
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, fills the items you picked on Overseer's Best trader card into a trade, shows cheaper bazaars on the item market, a Price check on any item and after-fee profit on the stock market. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -155,9 +155,25 @@
     return id;
   }
 
+  /** 0.9.8: remember which partner a trade id belongs to (kept 2 h, newest 30 trades). */
+  const TRADE_PARTNERS_MS = 2 * 3600000;
+  function rememberTradePartner(map, tradeId, partnerId, nowMs) {
+    const out = {};
+    for (const [k, v] of Object.entries(map && typeof map === "object" ? map : {})) {
+      if (v && Number.isSafeInteger(Number(v.id)) && nowMs - Number(v.at) <= TRADE_PARTNERS_MS) out[k] = { id: Number(v.id), at: Number(v.at) };
+    }
+    if (Number.isSafeInteger(tradeId) && tradeId > 0 && Number.isSafeInteger(partnerId) && partnerId > 0) out[String(tradeId)] = { id: partnerId, at: nowMs };
+    const keep = Object.entries(out).sort((a, b) => b[1].at - a[1].at).slice(0, 30);
+    return Object.fromEntries(keep);
+  }
+  function tradePartnerFor(map, tradeId, nowMs) {
+    const v = map && typeof map === "object" && tradeId ? map[String(tradeId)] : null;
+    return v && nowMs - Number(v.at) <= TRADE_PARTNERS_MS && Number.isSafeInteger(Number(v.id)) ? Number(v.id) : null;
+  }
+
   /** "Add items" step names Torn has used (case aside). VERIFY against a captured page. */
   function isAddItemsStep(step) {
-    return /^add_?items?$/i.test(String(step || ""));
+    return /^add_?items?$/i.test(String(step || "")) || /^add.*item/i.test(String(step || ""));
   }
 
   /**
@@ -2545,21 +2561,30 @@
     // Torn's amount boxes. Nothing is pressed: you check the amounts and press Change yourself.
     // VERIFY: the Add items markup has not been captured yet — rows are found by any list item
     // holding an amount box, and matched by the item image's id or the item name.
-    const fill = { key: null, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null };
+    const fill = { key: null, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null, note: null };
 
     function addItemRows(scope) {
+      // 0.9.8: start from the amount boxes ("Qty") and climb to the row holding the item's
+      // picture, so it works whether Torn's rows are <li> or <div>.
       const out = [];
-      for (const li of scope.querySelectorAll("li")) {
-        if (li.closest("#totr-tradefill, #totr-trade")) continue;
-        const input = li.querySelector("input[type='text'], input[type='number'], input[type='tel'], input:not([type])");
-        if (!input || li.querySelector("li input")) continue; // the innermost row only
-        const img = li.querySelector("img[src*='/items/']");
+      const seen = new Set();
+      for (const input of scope.querySelectorAll("input[type='text'], input[type='number'], input[type='tel'], input:not([type])")) {
+        if (input.closest("#totr-tradefill, #totr-trade")) continue;
+        let row = input.closest("li");
+        if (!row || !row.querySelector("img[src*='/items/']")) {
+          row = input.parentElement;
+          for (let i = 0; row && i < 6 && !row.querySelector("img[src*='/items/']"); i++) row = row.parentElement;
+        }
+        if (!row || row === scope || seen.has(row)) continue;
+        if (row.querySelectorAll("img[src*='/items/']").length > 1) continue; // climbed past one row
+        seen.add(row);
+        const img = row.querySelector("img[src*='/items/']");
         const m = img && String(img.getAttribute("src") || "").match(/\/items\/(\d+)\//);
-        const nameEl = li.querySelector(".name, .name-wrap, [class*='name']") || li;
-        const parsed = parseItemLine(ownText(nameEl).replace(/\$[\d,]+.*$/, ""));
+        const nameEl = row.querySelector(".name, .name-wrap, [class*='name']") || row;
+        const parsed = parseItemLine(ownText(nameEl).replace(/\$[\d,]+.*$/, "").replace(/Qty\s*$/i, ""));
         const dataMax = Number(input.getAttribute("data-max") || input.getAttribute("max"));
         out.push({
-          li, input,
+          li: row, input,
           itemId: m ? Number(m[1]) : null,
           name: parsed ? parsed.name : "",
           have: Number.isFinite(dataMax) && dataMax > 0 ? dataMax : (parsed && parsed.qty > 1 ? parsed.qty : null),
@@ -2578,7 +2603,7 @@
     function renderFill(scope, partnerId) {
       let banner = document.getElementById("totr-tradefill");
       const pick = fill.pick;
-      if (fill.hidden || (!pick && !fill.error)) { if (banner) banner.remove(); return; }
+      if (fill.hidden || (!pick && !fill.error && !fill.note)) { if (banner) banner.remove(); return; }
       if (!banner) {
         banner = el("div", { id: "totr-tradefill", class: "totr" });
         scope.prepend(banner);
@@ -2587,6 +2612,9 @@
       const body = el("div", { class: "totr-body" });
       if (fill.error) {
         body.append(el("div", { class: "totr-error" }, `Couldn't read the items you picked for this trader: ${fill.error}`));
+      } else if (!pick && fill.note) {
+        body.append(el("div", { class: "totr-muted" }, fill.note),
+          el("div", { class: "totr-actions" }, el("button", { class: "totr-btn", type: "button", onclick: () => { fill.hidden = true; renderFill(scope, partnerId); } }, "Hide")));
       } else if (fill.cleared) {
         body.append(el("div", { class: "totr-muted" }, "Amounts cleared. They won't be filled again for this trade."));
       } else {
@@ -2611,17 +2639,34 @@
       banner.replaceChildren(head, body);
     }
 
+    function debugLog(...args) {
+      try { if (localStorage.getItem("totr_debug") === "1") console.log("[Overseer Trading] trade fill:", ...args); } catch { /* no storage */ }
+    }
+
     async function addItemsFill(scope, tradeId) {
-      const partner = readPartner(scope).partnerId || tradeTargetFor(gmGet("totr_trade_target", null), Date.now());
-      if (!partner) return;
+      const now = Date.now();
+      const anyXid = scope.querySelector("a[href*='XID=']");
+      const xidMatch = anyXid && String(anyXid.getAttribute("href") || "").match(/XID=(\d+)/);
+      const partner = readPartner(scope).partnerId
+        || tradePartnerFor(gmGet("totr_trade_partners", null), tradeId, now)
+        || tradeTargetFor(gmGet("totr_trade_target", null), now)
+        || (xidMatch ? Number(xidMatch[1]) : null);
+      debugLog({ tradeId, partner, rows: addItemRows(scope).length });
+      if (!partner) {
+        fill.note = "Couldn't tell who this trade is with. Start it from Trade now on Overseer's Best trader card and the picked items fill in here.";
+        renderFill(scope, null);
+        return;
+      }
+      fill.note = null;
       const key = `${tradeId || "new"}:${partner}`;
-      if (fill.key !== key) Object.assign(fill, { key, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null });
+      if (fill.key !== key) Object.assign(fill, { key, pick: undefined, loading: false, filled: new Map(), notFound: [], cleared: false, hidden: false, error: null, note: null });
       if (fill.pick === undefined) {
         if (fill.loading || !(prefs().tornKey || prefs().sessionToken)) return;
         fill.loading = true;
         try {
           const res = await callTrader("trade_pick", { traderId: partner });
           fill.pick = res && res.pick && Array.isArray(res.pick.items) && res.pick.items.length ? res.pick : null;
+          if (!fill.pick) fill.note = `No items picked for trader [${partner}] in the last day. Tick them on Overseer's Best trader card and press Trade now.`;
         } catch (err) {
           fill.pick = null;
           fill.error = /Unknown action/i.test(String(err && err.message)) ? null : (err && err.message) || String(err);
@@ -2650,7 +2695,13 @@
         if (target) gmSet("totr_trade_target", { traderId: target, at: Date.now() });
       }
       const root = document.querySelector(SEL.container);
-      if (isAddItemsStep(step)) {
+      // 0.9.8: remember who each trade is with (the view page names them), for the Add items fill.
+      if (root && tradeId) {
+        const who = readPartner(root).partnerId;
+        if (who) gmSet("totr_trade_partners", rememberTradePartner(gmGet("totr_trade_partners", null), tradeId, who, Date.now()));
+      }
+      const addItemsText = /items would you like to add to (the )?trade/i.test(String((root || document.body).textContent || "").slice(0, 20000));
+      if (isAddItemsStep(step) || addItemsText) {
         addItemsFill(root || document.body, tradeId).catch((err) => console.warn("[Overseer Trading]", err));
         return;
       }
@@ -5096,7 +5147,7 @@
 
   if (!IS_BROWSER) {
     if (typeof module === "object" && module && module.exports) {
-      module.exports = { parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
+      module.exports = { rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
     }
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
