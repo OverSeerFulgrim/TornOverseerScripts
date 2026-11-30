@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.9
+// @version      0.9.10
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, fills the items you picked on Overseer's Best trader card into a trade, shows cheaper bazaars on the item market, a Price check on any item and after-fee profit on the stock market. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -685,6 +685,28 @@
   function canFillFrom(s, nowMs) {
     if (!s || s.sellAt == null) return false;
     return !Number.isFinite(s.cachedAt) || nowMs - s.cachedAt <= SELL_CACHE_FILL_MS;
+  }
+  /**
+   * 0.9.10 (WO-141): a bazaar page left open kept its first sell-list answers for the whole visit,
+   * so an item bought meanwhile never showed what you paid. A row whose answer has no cost yet is
+   * asked for again once it is this old (the ledger reads your log about every 10 minutes).
+   */
+  const SELL_REFRESH_MS = 5 * 60000;
+  /** Whether a loaded answer with no cost should be asked for again. Pure. */
+  function sellNeedsRefresh(s, loadedAt, nowMs) {
+    if (!s || s.costEach != null || !Number.isFinite(loadedAt)) return false;
+    return nowMs - loadedAt >= SELL_REFRESH_MS;
+  }
+  /**
+   * 0.9.10 (WO-141): stock that cost you nothing (every unit you hold is loot, a find or a perk)
+   * has no paid price, so its row showed no profit and read like "unknown cost". Returns the
+   * profit line for it — the whole sell-list price, marked free — or null when it doesn't apply.
+   */
+  function freeProfitText(s) {
+    if (!s || s.costEach != null || s.sellAt == null || !(Number(s.sellAt) > 0)) return null;
+    const st = s.stock;
+    if (!st || !(Number(st.freeUnits) > 0) || Number(st.paidUnits) > 0 || Number(st.unknownUnits) > 0) return null;
+    return `+${fmtMoney(Math.round(Number(s.sellAt)))} · free`;
   }
 
   /**
@@ -1968,7 +1990,7 @@
   .totr-vs{font:700 11px system-ui,sans-serif;padding:1px 5px;border-radius:9px;border:1px solid #3a475b;white-space:nowrap;color:#9aa7b8}
   .totr-vs--competitive{color:#5fe0a6;border-color:#2f6b52}.totr-vs--above{color:#f0c674;border-color:#7a6431}.totr-vs--far_above{color:#ff8a80;border-color:#7a3a35}
   .totr-dollar{font:800 13px system-ui,sans-serif;color:#f5c518;background:#0b0e13;border:1px solid #3a475b;border-radius:5px;width:26px;height:24px;cursor:pointer;padding:0}
-  .totr-bz-profit{font-weight:700;color:#5fe0a6;white-space:nowrap}.totr-bz-profit--floor{color:#e2a6ef}.totr-bz-profit--loss{color:#ff8a8a}.totr-bz-paid{color:#c9d2de;white-space:nowrap}
+  .totr-bz-profit{font-weight:700;color:#5fe0a6;white-space:nowrap}.totr-bz-profit--floor{color:#e2a6ef}.totr-bz-profit--loss{color:#ff8a8a}.totr-bz-profit--free{color:#6fdc8c}.totr-bz-paid{color:#c9d2de;white-space:nowrap}
   .totr-maxline{display:block;font-size:11px;color:#9ca3af;margin-top:2px;white-space:nowrap}
   .totr-use{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap;background:#262b33;color:#c9d1dc}.totr-use--oc{background:#2a1430;color:#f0a6ff}.totr-use--crime{background:#3a2a0f;color:#f0c674}.totr-use--use{background:#0f3324;color:#5fe0a6}.totr-use--gear{background:#16263f;color:#cfe0ff}.totr-use--set{background:#1d2a2a;color:#8fe3e3}
   .totr-keep{font:700 11px system-ui,sans-serif;color:#f0c674;white-space:nowrap;background:none;border:0;padding:0;cursor:pointer}
@@ -2771,6 +2793,7 @@
       qtyInput: "input[name='amount'], input[placeholder*='Qty' i], input[placeholder*='Amount' i], input[name*='amount' i], input[aria-label*='Amount' i]",
     };
     const sell = new Map();   // itemId → sell_prices answer
+    const loadedAtById = new Map(); // 0.9.10: itemId → when its fresh answer arrived
     const SELL_RETRY_MS = 30_000; // 0.7.4: pause after a transient sell_prices failure
     let retryAfter = 0;
     const pending = new Set();
@@ -2933,7 +2956,8 @@
       const s = sell.get(r.itemId);
       if (s === undefined) return; // not loaded yet
       const stale = s && s.sellAt != null && !canFillFrom(s, Date.now());
-      const key = `${r.itemId}:${s ? s.sellAt : "x"}:${isCached(s) ? (stale ? "old" : "c") : "f"}`;
+      // 0.9.10: the cost is part of the key, so a refreshed answer that now knows it redraws the row.
+      const key = `${r.itemId}:${s ? s.sellAt : "x"}:${s && s.costEach != null ? s.costEach : "-"}:${isCached(s) ? (stale ? "old" : "c") : "f"}`;
       if (r.row.dataset.totr === key) { refresh(r); return; }
       r.row.querySelectorAll("[data-totr-row]").forEach((n) => n.remove());
       r.row.dataset.totr = key;
@@ -2960,16 +2984,21 @@
       box.append(el("span", { class: "totr-bz-state", "data-totr-state": "1", "data-totr-vs": vsTitle || null }));
       // 0.7.12: a loss reads red (it used to stay green with only a minus sign).
       const loss = s && s.sellAt != null && s.costEach != null && s.sellAt < s.costEach;
-      const profitEl = () => el("span", { class: "totr-bz-profit" + (s && s.heldAtFloor ? " totr-bz-profit--floor" : loss ? " totr-bz-profit--loss" : "") }, s && s.sellAt != null ? `${profitText(s, s.sellAt)}${s.heldAtFloor && !manage ? " · floor" : ""}` : "");
+      // 0.9.10 (WO-141): all-free stock shows the whole price as profit, marked free.
+      const freeProfit = freeProfitText(s);
+      const profitEl = () => freeProfit
+        ? el("span", { class: "totr-bz-profit totr-bz-profit--free", title: "Every one you hold cost you nothing (loot, a find or a perk), so the whole price is profit." }, freeProfit)
+        : el("span", { class: "totr-bz-profit" + (s && s.heldAtFloor ? " totr-bz-profit--floor" : loss ? " totr-bz-profit--loss" : "") }, s && s.sellAt != null ? `${profitText(s, s.sellAt)}${s.heldAtFloor && !manage ? " · floor" : ""}` : "");
       if (manage) {
         // 0.7.13 paid, profit, 0.8.5 (WO-85) free stock and 0.8.14 (WO-93) uses — as one muted
         // line of words; the full explanations sit in its tooltip.
         const parts = [], hints = [];
         const paid = paidText(s);
         if (paid) { parts.push(el("span", { class: "totr-bz-paid" }, paid)); hints.push("Paid: what you paid for the ones you still hold (your ledger's open lots; an average if you bought at different prices)."); }
-        if (s && s.sellAt != null && profitText(s, s.sellAt)) parts.push(profitEl());
+        if (s && s.sellAt != null && (profitText(s, s.sellAt) || freeProfit)) parts.push(profitEl());
         const free = freeLabel(s && s.stock);
-        if (free) { parts.push(el("span", { class: `totr-bz-sub--${free.kind}` }, free.text.toLowerCase())); hints.push(free.title); }
+        if (free && freeProfit) hints.push(free.title); // the free profit already says "free"
+        else if (free) { parts.push(el("span", { class: `totr-bz-sub--${free.kind}` }, free.text.toLowerCase())); hints.push(free.title); }
         // 0.8.25: uses as colour squares (the key is the Show bar up top), not words.
         const uses = usesOf(s && s.uses);
         if (uses.length) { parts.push(useSquares(uses)); for (const u of uses) hints.push(`${USE_LABEL[u]}: ${USE_HINT[u]}`); }
@@ -3272,6 +3301,7 @@
       // 0.9.3: on Manage this is REFRESH MARKET — your sell list AND a fresh read of other bazaars.
       if (isManage()) loadListings(rows().map((r) => r.itemId).filter(Boolean), true).catch(() => {});
       sell.clear();
+      loadedAtById.clear();
       fresh.loadedAt = null;
       fresh.refsAt = null;
       retryAfter = 0;
@@ -3441,7 +3471,10 @@
     async function load(list) {
       if (Date.now() < retryAfter) return false;
       // 0.8.18: rows showing CACHED prices are asked for again until a fresh answer lands.
-      const ids = [...new Set(list.map((r) => r.itemId).filter((id) => id && (!sell.has(id) || isCached(sell.get(id))) && !pending.has(id)))].slice(0, 100);
+      // 0.9.10 (WO-141): and rows still without a cost are asked for again every few minutes, so
+      // something bought while the page is open shows what you paid once the ledger has it.
+      const nowMs = Date.now();
+      const ids = [...new Set(list.map((r) => r.itemId).filter((id) => id && (!sell.has(id) || isCached(sell.get(id)) || sellNeedsRefresh(sell.get(id), loadedAtById.get(id), nowMs)) && !pending.has(id)))].slice(0, 100);
       if (!ids.length) return false;
       ids.forEach((id) => pending.add(id));
       try {
@@ -3453,6 +3486,7 @@
         if (isManage()) for (const r of rows()) if (r.itemId && !savedPrices.has(r.itemId)) savedPrices.set(r.itemId, listedPrice(r.price));
         for (const it of (res && res.items) || []) sell.set(it.itemId, it);
         for (const id of ids) if (!sell.has(id) || isCached(sell.get(id))) sell.set(id, null);
+        for (const id of ids) loadedAtById.set(id, now);
         gmSet(STORE.sellCache, sellCachePut(gmGet(STORE.sellCache, {}), (res && res.items) || [], now));
         lastError = null;
       } catch (err) {
@@ -5154,7 +5188,7 @@
 
   if (!IS_BROWSER) {
     if (typeof module === "object" && module && module.exports) {
-      module.exports = { rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
+      module.exports = { rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, sellNeedsRefresh, SELL_REFRESH_MS, freeProfitText, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
     }
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
