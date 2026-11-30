@@ -38,3 +38,14 @@ test("freeProfitText stays out of the way when the stock is not all free or ther
   assert.equal(tr.freeProfitText({ ...base, sellAt: 0 }), null);
   assert.equal(tr.freeProfitText(null), null);
 });
+
+test("costUnknown: only a loaded row with no cost, nothing free and no known gift says cost unknown", () => {
+  const none = { sellAt: 146899, costEach: null, stock: null };
+  assert.equal(tr.costUnknown(none), true);
+  assert.equal(tr.costUnknown({ ...none, stock: { freeUnits: 0, paidUnits: 0, unknownUnits: 0 } }), true);
+  assert.equal(tr.costUnknown({ ...none, costEach: 120000 }), false); // a paid price shows instead
+  assert.equal(tr.costUnknown({ ...none, stock: { freeUnits: 1, paidUnits: 0, unknownUnits: 0 } }), false); // free
+  assert.equal(tr.costUnknown({ ...none, stock: { freeUnits: 0, paidUnits: 0, unknownUnits: 2 } }), false); // gift line shows
+  assert.equal(tr.costUnknown(null), false); // not loaded yet
+  assert.equal(tr.costUnknown(undefined), false);
+});

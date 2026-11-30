@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.10
+// @version      0.9.11
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, fills the items you picked on Overseer's Best trader card into a trade, shows cheaper bazaars on the item market, a Price check on any item and after-fee profit on the stock market. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -708,6 +708,16 @@
     if (!st || !(Number(st.freeUnits) > 0) || Number(st.paidUnits) > 0 || Number(st.unknownUnits) > 0) return null;
     return `+${fmtMoney(Math.round(Number(s.sellAt)))} · free`;
   }
+  /**
+   * 0.9.11 (WO-141): a loaded row the ledger has no cost for at all — no paid price, nothing
+   * free, not even a known gift — showed nothing, which looked like a glitch. It now says
+   * "cost unknown". Pure.
+   */
+  function costUnknown(s) {
+    if (!s || s.costEach != null || freeProfitText(s)) return false;
+    return freeLabel(s.stock) == null;
+  }
+  const COST_UNKNOWN_HINT = "Overseer's ledger has no record of how you got these (bought before your log history, a holiday event, an old gift), so it can't show what they cost or the profit.";
 
   /**
    * 0.8.40: light quotes (market value, your buy price, what you hold) are kept for 5 minutes
@@ -1981,7 +1991,7 @@
   .totr-bz [data-totr-fill][hidden]{display:none !important}
   .totr-bz--manage .totr-bz-state--ok{border-color:#2f6b52}.totr-bz--manage .totr-bz-state--warn{border-color:#7a6431}.totr-bz--manage .totr-bz-state--info{border-color:#2f4f7a}.totr-bz--manage .totr-bz-state--low{border-color:#6b3f7a}
   .totr-bz-sub{grid-area:sub;justify-self:end;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-size:11px;line-height:12px;color:#8f9aab}
-  .totr-bz-sub .totr-bz-paid{color:#8f9aab}.totr-bz-sub .totr-bz-profit{font-weight:600}.totr-bz-sub .totr-bz-sub--free{color:#6fdc8c}
+  .totr-bz-sub .totr-bz-paid{color:#8f9aab}.totr-bz-sub .totr-bz-profit{font-weight:600}.totr-bz-sub .totr-bz-sub--free{color:#6fdc8c}.totr-bz-sub--unknown,.totr-bz-profit.totr-bz-sub--unknown{color:#8f9aab;font-style:italic}
   /* Torn's own Details content (weapon stats on temporary weapons) drew over the item name once the block sat there. */
   [data-totr-details] > :not([data-totr-ui]){display:none !important}
   .totr-mini--floor{border-color:#c77dd8}
@@ -3002,6 +3012,7 @@
         // 0.8.25: uses as colour squares (the key is the Show bar up top), not words.
         const uses = usesOf(s && s.uses);
         if (uses.length) { parts.push(useSquares(uses)); for (const u of uses) hints.push(`${USE_LABEL[u]}: ${USE_HINT[u]}`); }
+        if (costUnknown(s)) { parts.unshift(el("span", { class: "totr-bz-sub--unknown" }, "cost unknown")); hints.unshift(COST_UNKNOWN_HINT); }
         if (parts.length) box.append(el("span", { class: "totr-bz-sub", title: hints.join("\n") || null }, ...parts.flatMap((p, i) => (i ? [" · ", p] : [p]))));
       } else {
         // 0.8.25: what the item is for (colour squares) and the keep 1 switch sit under the item
@@ -3031,7 +3042,7 @@
         }
         const nameAt = nameNode(r.row);
         if (under.childNodes.length && nameAt && nameAt.parentElement) nameAt.parentElement.append(under);
-        box.append(profitEl());
+        box.append(costUnknown(s) ? el("span", { class: "totr-bz-profit totr-bz-sub--unknown", title: COST_UNKNOWN_HINT }, "cost unknown") : profitEl());
       }
       const spot = placeFor(r);
       if (spot && manage && spot === detailsCell(r)) spot.setAttribute("data-totr-details", "1");
@@ -5188,7 +5199,7 @@
 
   if (!IS_BROWSER) {
     if (typeof module === "object" && module && module.exports) {
-      module.exports = { rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, sellNeedsRefresh, SELL_REFRESH_MS, freeProfitText, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
+      module.exports = { rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, sellNeedsRefresh, SELL_REFRESH_MS, freeProfitText, costUnknown, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
     }
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
