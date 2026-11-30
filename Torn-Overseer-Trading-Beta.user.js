@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.6
-// @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, shows cheaper bazaars on the item market, a Price check on any item, after-fee profit on the stock market, and deal alerts for your buy list on every page. Fills boxes only — never presses a Torn button for you.
+// @version      0.9.7
+// @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, fills the items you picked on Overseer's Best trader card into a trade, shows cheaper bazaars on the item market, a Price check on any item and after-fee profit on the stock market. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
 // @supportURL   https://github.com/OverSeerFulgrim/TornOverseerScripts/issues
@@ -4958,351 +4958,21 @@
     return { onRoute };
   })();
 
-  // --- WO-66: deal alerts on every page ----------------------------------------------------
-  // The Overseer eye joins Torn's Information icons (sidebar) with a green count of new deals;
-  // a round "$" button shows the same count when there are new deals (phones, where the sidebar
-  // is tucked away), stacked above Chain Watch's TO button if that is installed. Either opens a
-  // panel: Deals (bazaars from the server, the item market read here with your own key) and your
-  // Buy list. A non-subscriber gets the eye only, opening a locked panel — nothing else starts.
-  // Deals and the subscription answer are cached in page storage (not secret) so a page load
-  // never re-asks the server inside DEALS_POLL_MS. VERIFY the sidebar selector on live Torn.
-  const EYE_SRC = "data:image/png;base64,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";
-  const ALERTS_STORE = "totr_alerts_v1";
-
-  modules.alerts = (() => {
-    let state = null;
-    let open = false;
-    let tab = "deals";
-    let busy = false;
-
-    function load() {
-      if (state) return state;
-      try { state = JSON.parse(localStorage.getItem(ALERTS_STORE) || "null"); } catch { state = null; }
-      if (!state || typeof state !== "object") state = {};
-      state.seen = Array.isArray(state.seen) ? state.seen.slice(-300) : [];
-      state.market = state.market && typeof state.market === "object" ? state.market : {};
-      return state;
-    }
-    function save() {
-      try { localStorage.setItem(ALERTS_STORE, JSON.stringify(state)); } catch { /* storage off: just re-asks */ }
-    }
-    /** 0.8.37: drop this tab's copy so the next load() reads what another tab saved. */
-    function reload() {
-      let raw = null;
-      try { raw = localStorage.getItem(ALERTS_STORE); } catch { raw = null; }
-      if (raw) state = null; // storage off or empty: keep what this tab has in memory
-      return load();
-    }
-
-    function allDeals() {
-      const s = load();
-      return mergeDeals(s.deals, liveMarketDeals(s.market, Date.now()), s.watched);
-    }
-    /** 0.8.13: only deals that clear the player's minimum discount — the counts and the list. */
-    function dealSplit() { return splitDealsByMin(allDeals(), prefs().dealMin); }
-    function deals() { return dealSplit().shown; }
-    function setDealMin(value) {
-      gmSet(STORE.dealMin, dealMinOf(value));
-      render();
-    }
-    function unseen() { return unseenDeals(deals(), load().seen); }
-
-    async function poll(force) {
-      if (busy || !hasKey()) return;
-      if (typeof document !== "undefined" && document.hidden && !force) return;
-      // 0.8.37: go by the copy all tabs share, not this tab's memory — and show what another tab
-      // already fetched instead of asking again.
-      const before = load().at || 0;
-      const s = reload();
-      const now = Date.now();
-      if (!dealsPollDue(s, now, force, LOCKED_RECHECK_MS)) {
-        if ((s.at || 0) !== before) render();
-        return;
-      }
-      busy = true;
-      s.claimAt = now; // tell the other tabs this one is asking
-      save();
-      if (open) render(); // the header's ↻ spins while we ask
-      try {
-        const res = await callTrader("deals");
-        s.locked = false;
-        s.watched = Array.isArray(res && res.watched) ? res.watched : [];
-        s.deals = Array.isArray(res && res.deals) ? res.deals : [];
-        s.checkedAt = (res && res.checkedAt) || new Date(now).toISOString();
-        s.checked = res && Number.isFinite(res.checked) ? res.checked : null;
-        s.error = null;
-        // Item market, with the player's own key: a few watched items per poll, in rotation.
-        const key = prefs().tornKey;
-        if (key) {
-          const pick = pickMarketChecks(s.watched, Math.floor(now / DEALS_POLL_MS), MARKET_CHECKS_PER_POLL, s.market);
-          for (const item of pick) {
-            try {
-              const r = await requestJson(`https://api.torn.com/v2/market/${item.itemId}/itemmarket?offset=0&comment=overseer&key=${encodeURIComponent(key)}`);
-              const env = (r && r.itemmarket) || r;
-              if (r && r.error) break; // key problem or rate limit: stop for this poll
-              s.market[item.itemId] = { at: now, deal: itemMarketDealFor(item, env && env.listings) };
-              rememberImLow(item.itemId, env && env.listings); // 0.8.40: shared with the buy-page chips
-            } catch { break; }
-          }
-          // Forget items that left the list.
-          const ids = new Set(s.watched.map((w) => String(w.itemId)));
-          for (const id of Object.keys(s.market)) if (!ids.has(id)) delete s.market[id];
-        }
-      } catch (err) {
-        if (err && err.status === 402) { s.locked = true; s.deals = []; s.watched = []; s.market = {}; }
-        else s.error = String((err && err.message) || err).replace(/key=[^&\s)]+/gi, "key=…");
-      } finally {
-        s.at = now;
-        s.claimAt = 0;
-        busy = false;
-        save();
-        render();
-      }
-    }
-
-    // ---- sidebar eye (VERIFY: Torn's status icon list in the left sidebar) ----------------
-    // 0.8.1: the class guess missed on live Torn (2026-11-07), so the eye never showed. Try the
-    // known class shapes first, then fall back to the sidebar block headed "Information" and
-    // its first list of icons. Remembered while it stays on the page.
-    let iconListCache = null;
-    function iconList() {
-      if (iconListCache && iconListCache.isConnected) return iconListCache;
-      iconListCache = document.querySelector("ul[class*='status-icons'], ul[class*='statusIcons'], ul[class*='status_icons']")
-        || iconListUnderHeading();
-      return iconListCache;
-    }
-    function iconListUnderHeading() {
-      const root = document.getElementById("sidebarroot") || document.getElementById("sidebar") || document.body;
-      if (!root) return null;
-      for (const h of root.querySelectorAll("h2, h3, h4, h5, div, span, p")) {
-        if (h.children.length || h.textContent.trim() !== "Information") continue;
-        let box = h.parentElement;
-        for (let i = 0; i < 4 && box; i++, box = box.parentElement) {
-          const ul = [...box.querySelectorAll("ul")].find((u) => u.id !== "totr-eye" && u.children.length >= 3
-            && [...u.children].every((li) => li.tagName === "LI") && u.querySelector("li a, li svg, li img, li [class*='icon']"));
-          if (ul) return ul;
-        }
-      }
-      return null;
-    }
-    function ensureEye(count, locked) {
-      const list = iconList();
-      if (!list) return;
-      let li = document.getElementById("totr-eye");
-      if (!li || !li.isConnected) {
-        li = el("li", { id: "totr-eye", "data-totr-ui": "1", style: "position:relative" },
-          el("button", { type: "button", class: "totr-eye", onclick: () => toggle(true) },
-            el("img", { src: EYE_SRC, alt: "" })));
-        list.append(li);
-      }
-      const btn = li.querySelector("button");
-      const label = locked ? "Torn Overseer: Trading is locked" : count > 0 ? `Torn Overseer: ${count} new deal${count === 1 ? "" : "s"} under your price` : "Torn Overseer: no new deals";
-      btn.setAttribute("aria-label", label);
-      btn.title = label;
-      const badge = btn.querySelector(".totr-badge");
-      if (count > 0) {
-        if (badge) badge.textContent = String(count);
-        else btn.append(el("span", { class: "totr-badge" }, String(count)));
-      } else badge?.remove();
-    }
-
-    // ---- floating "$" button: only while there is something new --------------------------
-    /** 0.8.39: the eye's box when it is really on screen (a hidden sidebar has no box). */
-    function eyeBox() {
-      const eye = document.getElementById("totr-eye");
-      if (!eye || !eye.isConnected || typeof eye.getBoundingClientRect !== "function") return null;
-      const r = eye.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 ? r : null;
-    }
-    function ensureFab(count) {
-      let fab = document.getElementById("totr-fab");
-      // 0.8.39: with the eye on screen the "$" only repeated it (and floated in the page margin
-      // since Chain Watch's launcher moved into the sidebar). It stays for phone layouts.
-      if (count <= 0 || eyeBox()) { fab?.remove(); return; }
-      if (!fab) {
-        fab = el("button", { id: "totr-fab", type: "button", class: "totr-fab", "data-totr-ui": "1", onclick: () => toggle(true) }, "$");
-        document.body.append(fab);
-      }
-      // Stack above Chain Watch's TO launcher when it is on screen.
-      const to = document.getElementById("tocw-launcher");
-      if (to && to.style.display !== "none") {
-        const r = to.getBoundingClientRect();
-        fab.style.left = `${Math.round(r.left)}px`;
-        fab.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-      } else {
-        fab.style.left = "";
-        fab.style.bottom = "";
-      }
-      fab.setAttribute("aria-label", `Overseer Trading: ${count} new deal${count === 1 ? "" : "s"}`);
-      let badge = fab.querySelector(".totr-badge");
-      if (!badge) { badge = el("span", { class: "totr-badge" }); fab.append(badge); }
-      badge.textContent = String(count);
-    }
-
-    // ---- the panel ------------------------------------------------------------------------
-    /** The header's ↻: re-ask the server and the item market now, whatever the poll timer says. */
-    function refresh() {
-      if (busy) return;
-      return poll(true);
-    }
-
-    function toggle(want) {
-      open = want == null ? !open : want;
-      if (open) {
-        const s = load();
-        // Opening marks what is listed as seen: the counts clear.
-        s.seen = [...new Set([...(s.seen || []), ...deals().map(dealKey)])].slice(-300);
-        save();
-        poll(false);
-      }
-      render();
-    }
-
-    function dealCard(d) {
-      // 0.8.19: a deal from Overseer's market scan has no seller yet — open the item's page,
-      // where the bazaar strip lists the cheapest bazaars.
-      const href = d.source === "market" || (d.fromScan && !d.sellerId)
-        ? `https://www.torn.com/page.php?sid=ItemMarket#/market/view=search&itemID=${d.itemId}`
-        : d.sellerId ? `https://www.torn.com/bazaar.php?userId=${d.sellerId}&totr=${d.itemId}-${d.price}#/` : null;
-      const where = d.source === "market" ? "Item market"
-        : d.fromScan ? `Bazaar · market scan${d.seenAt ? " " + minutesAgo(d.seenAt, Date.now()) : ""}`
-        : `Bazaar${d.sellerName ? " · " + d.sellerName : ""}`;
-      return el("div", { class: "totr-deal-card" },
-        el("div", { class: "totr-deal-main" },
-          el("div", null, el("b", null, d.name || `Item ${d.itemId}`), el("span", { class: "totr-deal-pct" }, dealBadge(d.underPct))),
-          el("div", null, el("b", null, fmtMoney(d.price)), el("span", { class: "totr-muted" }, d.fromScan && !d.qtyUnder ? ` · ${where}` : ` · ×${d.qtyUnder || 1} · ${where}`)),
-          el("div", { class: "totr-muted" }, `Your price ${fmtMoney(d.buyPrice)}`)),
-        href ? el("a", { class: "totr-deal-open", href }, "Open") : null);
-    }
-
-    function lockedBody() {
-      return [
-        el("div", null, el("b", null, "Buy cheaper and sell smarter, right on Torn's pages.")),
-        el("ul", { class: "totr-lock-list" },
-          el("li", null, el("b", null, "Deal alerts"), " when items on your buy list drop under your price"),
-          el("li", null, el("b", null, "A buy list"), " with no Torn Exchange account needed"),
-          el("li", null, el("b", null, "One-tap bazaar fill"), " from your sell list"),
-          el("li", null, el("b", null, "Real profit per item"), " from your Torn log, after fees"),
-          el("li", null, el("b", null, "Price check"), " on any item")),
-        el("div", { class: "totr-lock-why" },
-          el("b", null, "Why it's separate from your faction: "),
-          "Trading is your own money, not your faction's. It follows you if you switch factions, and your faction doesn't pay for one trader."),
-        el("a", { class: "totr-deal-open", href: `${SITE_URL}/trading`, target: "_blank", rel: "noopener", style: "justify-content:center" }, "Get Trading on tornoverseer.com"),
-      ];
-    }
-
-    function renderSheet() {
-      let sheet = document.getElementById("totr-sheet");
-      if (!open) { sheet?.remove(); return; }
-      if (!sheet) {
-        sheet = el("section", { id: "totr-sheet", class: "totr-sheet", "data-totr-ui": "1", role: "dialog", "aria-label": "Overseer Trading" });
-        document.body.append(sheet);
-      }
-      const s = load();
-      const head = el("div", { class: "totr-sheet-head" },
-        el("img", { src: EYE_SRC, alt: "" }),
-        el("span", { class: "totr-sheet-title" }, "OVERSEER TRADING"),
-        s.locked ? null : el("button", { type: "button", class: "totr-sheet-refresh", "aria-label": busy ? "Checking…" : "Check now", title: busy ? "Checking…" : "Check now", disabled: busy ? "disabled" : null, onclick: () => refresh() }, "↻"),
-        el("button", { type: "button", class: "totr-sheet-x", "aria-label": "Close", onclick: () => toggle(false) }, "✕"));
-      const body = el("div", { class: "totr-sheet-body" });
-      const parts = [head];
-      if (s.locked) {
-        body.append(...lockedBody());
-        parts.push(body);
-      } else {
-        const { shown: list, hidden } = dealSplit();
-        const min = prefs().dealMin;
-        parts.push(el("div", { class: "totr-sheet-tabs", role: "tablist" },
-          el("button", { type: "button", role: "tab", class: "totr-sheet-tab" + (tab === "deals" ? " totr-sheet-tab--on" : ""), onclick: () => { tab = "deals"; render(); } }, `Deals · ${list.length}`),
-          el("button", { type: "button", role: "tab", class: "totr-sheet-tab" + (tab === "list" ? " totr-sheet-tab--on" : ""), onclick: () => { tab = "list"; render(); } }, `Buy list · ${(s.watched || []).length}`)));
-        if (tab === "deals") {
-          if (s.error) body.append(el("div", { class: "totr-error" }, s.error));
-          if (!(s.watched || []).length) {
-            body.append(el("div", { class: "totr-muted" }, "Your buy list is empty. Add the items you buy and the prices you'll pay, and deals show up here."),
-              el("a", { class: "totr-link", href: `${SITE_URL}/trading/buy-list`, target: "_blank", rel: "noopener" }, "Set up your buy list"));
-          } else {
-            body.append(el("div", { class: "totr-min" },
-              el("span", { class: "totr-muted" }, "Only show deals at least this far under your price"),
-              el("div", { class: "totr-min-row", role: "group", "aria-label": "Minimum discount" },
-                ...DEAL_MIN_OPTIONS.map((v) => el("button", {
-                  type: "button",
-                  class: "totr-min-btn" + (v === min ? " totr-min-btn--on" : ""),
-                  "aria-pressed": v === min ? "true" : "false",
-                  onclick: () => setDealMin(v),
-                }, v === 0 ? "Any" : `${v}%`)))));
-            const showAll = el("a", { class: "totr-link", href: "#", onclick: (e) => { e.preventDefault(); setDealMin(0); } }, hidden.length === 1 ? "Show" : "Show them");
-            if (!list.length) {
-              body.append(el("div", { class: "totr-min-empty" },
-                el("b", null, min > 0 ? `No deals ${min}% or more under your price` : "Nothing under your prices right now."),
-                hidden.length ? el("span", { class: "totr-muted" }, `${hidden.length} smaller deal${hidden.length === 1 ? " is" : "s are"} hidden by your filter.`) : null,
-                hidden.length ? showAll : null));
-            } else {
-              body.append(...list.map(dealCard));
-              if (hidden.length) {
-                body.append(el("div", { class: "totr-min-hidden" },
-                  el("span", null, `${hidden.length} smaller deal${hidden.length === 1 ? "" : "s"} hidden (under ${min}%)`), showAll));
-              }
-            }
-          }
-        } else {
-          for (const w of s.watched || []) {
-            body.append(el("div", { class: "totr-deal-card" },
-              el("div", { class: "totr-deal-main" }, el("b", null, w.name || `Item ${w.itemId}`)),
-              el("b", null, fmtMoney(w.buyPrice))));
-          }
-          body.append(el("div", { class: "totr-muted" }, "Weapons and armor aren't on the buy list yet."));
-        }
-        parts.push(body);
-        parts.push(el("div", { class: "totr-sheet-foot" },
-          el("span", null, `${s.checkedAt ? "Checked " + minutesAgo(s.checkedAt, Date.now()) : "Checking…"} · ${(s.watched || []).length} watched${Number.isFinite(s.checked) ? ` · ${s.checked} read live` : ""}`),
-          el("a", { href: `${SITE_URL}/trading/buy-list`, target: "_blank", rel: "noopener" }, "Edit buy list")));
-      }
-      sheet.replaceChildren(...parts);
-      // 0.8.39: beside the eye on desktop; the stylesheet's spot otherwise.
-      const spot = sheetSpot(eyeBox(), window.innerWidth, window.innerHeight, 360);
-      sheet.style.left = spot ? `${spot.left}px` : "";
-      sheet.style.top = spot ? `${spot.top}px` : "";
-      sheet.style.right = spot ? "auto" : "";
-      sheet.style.maxHeight = spot ? `${spot.maxHeight}px` : "";
-    }
-
-    function render() {
-      if (!IS_BROWSER || !hasKey()) return;
-      const s = load();
-      const count = s.locked ? 0 : unseen().length;
-      ensureEye(count, Boolean(s.locked));
-      ensureFab(count);
-      renderSheet();
-    }
-
-    let started = false;
-    /** Torn redraws the sidebar: put the eye back (cheap — an id lookup first). */
-    function tick() {
-      if (!started) { start(); return; }
-      if (!document.getElementById("totr-eye") || (unseen().length > 0 && !eyeBox() && !document.getElementById("totr-fab"))) render();
-    }
-    function start() {
-      if (started || !hasKey()) return;
-      started = true;
-      render();
-      poll(false);
-      setInterval(() => poll(false), 60_000);
-      // 0.8.2: the sidebar loads after the script and is redrawn by Torn; the page watcher's
-      // debounce never settles on pages whose timers tick every second, so the eye was not put
-      // back after a refresh. A 2-second check (an id lookup) keeps it in place.
-      setInterval(() => { if (!document.hidden) tick(); }, 2_000);
-      document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(false); });
-    }
-    return {
-      start,
-      tick,
-      /** The item market page's buy price for one item, for the price line. */
-      buyPriceFor(itemId) {
-        const w = (load().watched || []).find((x) => x.itemId === itemId);
-        return w ? w.buyPrice : null;
-      },
-    };
-  })();
+  // --- WO-66 deal alerts: REMOVED in 0.9.7 (WO-134) ---------------------------------------
+  // The sidebar eye and the round "$" button found too few real deals to be worth a server
+  // poll and item-market reads on every Torn page (Fulgrim, 2026-11-29). The pure helpers
+  // above (dealsPollDue, mergeDeals, …) stay for now; nothing calls the `deals` action.
+  // What the deals poll also did — tell the site the script is installed (Setup checklist,
+  // WO-97) — is now a light `hello` at most every 6 hours (seenPing).
+  const SEEN_PING_MS = 6 * 3600_000;
+  function seenPing() {
+    if (!hasKey()) return;
+    const last = Number(gmGet("totr_seen_ping_at", 0)) || 0;
+    const now = Date.now();
+    if (now - last < SEEN_PING_MS) return;
+    gmSet("totr_seen_ping_at", now);
+    callTrader("hello", { scriptVersion: VERSION }).catch(() => { /* next page load tries again in 6 h */ });
+  }
 
   // ---------------------------------------------------------------------------------------
   // Company stock (0.8.21, WO-99): a "Balanced order" button beside Torn's PLACE ORDER that
@@ -5375,9 +5045,9 @@
     injectCss();
     let timer = null;
     const run = () => {
-      // 0.8.0: the script now loads on every Torn page for the deal alerts. The trading
-      // modules and Price check still run only on the pages they always ran on.
-      try { modules.alerts.tick(); } catch (err) { console.warn("[Overseer Trading]", err); }
+      // 0.9.7: the deal alerts are gone; on any page the script only tells the site it is
+      // installed (at most every 6 h). The trading modules and Price check run on their pages.
+      try { seenPing(); } catch (err) { console.warn("[Overseer Trading]", err); }
       // 0.8.21 (WO-99): the Balanced order button on the company stock page.
       if (location.pathname === "/companies.php") {
         try { modules.companyStock.scan(); } catch (err) { console.warn("[Overseer Trading]", err); }
