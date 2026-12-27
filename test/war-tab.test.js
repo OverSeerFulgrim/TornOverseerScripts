@@ -220,7 +220,7 @@ test("my claim: checking status, then hospital · out in, then out · m:ss left 
   assert.match(html, /Yours · hospital · out in <span data-tocw-war-until/);
   assert.match(html, /Hospital · out in <span/);
   assert.match(html, /Time update · in hospital/);
-  assert.match(html, /Time update: E1 is in hospital — out in 18m\. Your reservation holds until then, plus 5 min\./);
+  assert.match(html, /Time update: E1 is in hospital — out in 18m\. Your reservation holds until then, plus 1 min\./);
   html = mine({ heldStay: true });
   assert.match(html, /Yours · out · <span data-tocw-war-until="[0-9]+">[0-9:]+<\/span> left/);
   assert.match(html, /Out · <span/);

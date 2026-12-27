@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Chain Watch
 // @namespace    torn-overseer
-// @version      0.37.0
+// @version      0.38.0
 // @description  Watcher-focused chain HUD, docked as an Overseer bar in Torn's sidebar (pop it out for the full panel): zero-lag live drop timer + hits from Torn, opt-in drop/shift alarms (sound/vibrate/flash), active + your-slot highlight, shift signup, and the War Room (reserve targets, claims, war rules) during a war. Read-only — never attacks for you.
 // @author       OverSeerFulgrim, BreadHerring
 // @license      MIT
@@ -43,7 +43,7 @@
   const VERSION =
     (typeof GM_info === "object" && GM_info && GM_info.script && typeof GM_info.script.version === "string"
       ? GM_info.script.version
-      : "") || "0.36.1";
+      : "") || "0.38.0";
   const UPDATE_URL = "https://raw.githubusercontent.com/OverSeerFulgrim/TornOverseerScripts/main/Torn-Overseer-Chain-Watch.user.js";
   // The Overseer web app host — used for the "open the site to publish" deep-link and the
   // manual paste-a-link placeholder in Settings. (The script no longer runs on the site;
@@ -1120,15 +1120,48 @@
   // so the key stays private but the chain HUD + leaderboard match torn.com with no
   // backend cache lag. The Overseer backend remains the fallback (see refreshAll).
 
+  // WO-230: one pause both Overseer scripts obey. Torn allows 100 requests a minute per
+  // ACCOUNT, so when either script is told "too many requests" (error 5) both must ease off;
+  // before this, one backed off while the other kept asking. Torn's own origin storage, so
+  // every tab sees it. Only a time is stored. Same key and rules in both scripts.
+  const TORN_PAUSE_KEY = "ovs_torn_pause_until";
+  const TORN_PAUSE_MS = 60_000;
+  /** Milliseconds left of the pause. A time further off than one pause is junk, not a wait. */
+  function tornPauseLeft(until, nowMs) {
+    const left = Number(until) - nowMs;
+    return Number.isFinite(left) && left > 0 && left <= TORN_PAUSE_MS ? left : 0;
+  }
+  function tornPausedFor() {
+    try { return tornPauseLeft(localStorage.getItem(TORN_PAUSE_KEY), Date.now()); } catch { return 0; }
+  }
+  function startTornPause() {
+    if (tornPausedFor() > 0) return; // already waiting: never push it back
+    try { localStorage.setItem(TORN_PAUSE_KEY, String(Date.now() + TORN_PAUSE_MS)); } catch { /* storage off */ }
+  }
+  /**
+   * One Torn read. The LIVE CHAIN read passes `duringPause`: it keeps its own slowdown
+   * (TORN_BACKOFF_MS) instead, because the drop alarm is only as good as the last read.
+   */
+  async function tornRead(url, opts = {}) {
+    if (!opts.duringPause && tornPausedFor() > 0) {
+      throw tornApiError({ code: 5, error: "Too many requests: waiting a minute for Torn's limit." });
+    }
+    const data = await requestJson(url, opts.onMeta ? { onMeta: opts.onMeta } : {});
+    if (data && typeof data === "object" && data.error) {
+      const error = tornApiError(data.error);
+      if (error.rateLimited) startTornPause();
+      throw error;
+    }
+    return data;
+  }
+
   async function tornFetch(path, opts = {}) {
     const cfg = settings();
     if (!cfg.tornKey) throw new Error("Add a Torn API key in Settings.");
     const url = new URL(`https://api.torn.com/v2${path.startsWith("/") ? path : `/${path}`}`);
     url.searchParams.set("key", cfg.tornKey);
     url.searchParams.set("comment", COMMENT);
-    const data = await requestJson(url.toString(), opts.onMeta ? { onMeta: opts.onMeta } : {});
-    if (data && typeof data === "object" && data.error) throw tornApiError(data.error);
-    return data;
+    return tornRead(url.toString(), opts);
   }
 
   // Torn signals its own failures in a 200 body. Code 5 is "too many requests" — worth
@@ -1149,9 +1182,7 @@
     url.searchParams.set("selections", selections);
     url.searchParams.set("key", cfg.tornKey);
     url.searchParams.set("comment", COMMENT);
-    const data = await requestJson(url.toString());
-    if (data && typeof data === "object" && data.error) throw tornApiError(data.error);
-    return data;
+    return tornRead(url.toString());
   }
 
   // An attack only extends a chain if Torn counted it. The attacks feed carries `chain`
@@ -1569,6 +1600,7 @@
         let chainFreshness = null;
         tasks.push(
           tornFetch("/faction/chain", {
+            duringPause: true,
             onMeta: (meta, receivedAt) => { chainFreshness = stalenessFromMeta(meta, receivedAt); },
           })
             .then((raw) => { tornChain = parseChain(raw, chainFreshness); })
@@ -4509,7 +4541,7 @@
   }
 
   /** "Time update" when my claim's 30s status check found the target in hospital / jail after all. */
-  function warStatusUpdateNotice(r, nowMs) {
+  function warStatusUpdateNotice(r, nowMs, holdSeconds) {
     const u = r && r.statusUpdate;
     if (!r || !u) return null;
     const left = u.until - nowMs / 1000;
@@ -4517,7 +4549,7 @@
     const name = r.targetName ?? `#${r.targetId}`;
     return {
       key: `${r.targetId}@${u.at}`,
-      text: `Time update: ${name} is in ${u.kind} — out in ${warRoughDuration(left)}. Your reservation holds until then, plus 5 min.`,
+      text: `Time update: ${name} is in ${u.kind} — out in ${warRoughDuration(left)}. Your reservation holds until then, plus ${Number(holdSeconds) === 90 ? "1:30" : "1 min"}.`,
     };
   }
 
@@ -5535,7 +5567,7 @@
     const jumped = st.me.jumped && st.me.jumped.id !== W.dismissedJump ? st.me.jumped : null;
     const jumpText = jumped ? warJumpNoticeText(jumped, st.attacks.error == null) : null;
     const badge = mine && myRes ? warMyBadgeView({ ...mine, reservation: myRes }, nowMs) : null;
-    const statusNote = warStatusUpdateNotice(myRes, nowMs);
+    const statusNote = warStatusUpdateNotice(myRes, nowMs, st.settings?.holdSeconds);
     const statusText = statusNote && statusNote.key !== W.dismissedStatus ? statusNote : null;
     const flightNote = warFlightUpdateNotice(myRes, nowMs);
     const flightText = flightNote && flightNote.key !== W.dismissedFlight ? flightNote : null;
@@ -5785,6 +5817,204 @@
       text = `War ${lead >= 0 ? "+" : ""}${warFormatPoints(lead)} · ${warFormatPoints(sc.us.score)}–${warFormatPoints(sc.them.score)}`;
     }
     return `<button id="tocw-war-pill" type="button" class="tocw-war-pill">${escapeHtml(text)} ›</button>`;
+  }
+
+  // ---- v0.38.0 (WO-230): Torn's give-money page --------------------------------------
+  // Faction → Controls → Give to User. Give money takes the amount off the member's own
+  // balance whatever it is for, and Torn lets it go below zero. On 2026-12-26 a banker paid
+  // the same request twice from this page. So: say when the amount is more than the member
+  // has, say when the same amount was just sent to them, and list their last payouts.
+  // Reads the page and Overseer's own records; fills the box when asked; never presses Give.
+  const GIVE_PRESS_KEY = "tocw_give_presses";
+  const GIVE_PRESS_MS = 30 * 60_000;   // a press on this browser counts as "just sent"
+  const GIVE_REPEAT_MS = 60 * 60_000;  // a payout Overseer saw counts as "just sent"
+  const GIVE_PAYOUTS_MS = 45_000;
+  const GIVE_BALANCE_RE = /([^\n]*?)[`'’]s current balance is\s*(-?)\s*\$\s*(-?)\s*([\d,]+)/i;
+
+  /** Torn's own line, "NAME`s current balance is $-3,130,030" → { name, balance }, else null. */
+  function parseGiveBalance(text) {
+    const m = String(text || "").match(GIVE_BALANCE_RE);
+    if (!m) return null;
+    const n = Number(m[4].replace(/,/g, ""));
+    if (!Number.isSafeInteger(n)) return null;
+    return { name: m[1].trim(), balance: m[2] || m[3] ? -n : n };
+  }
+
+  /** "CIPHERSTONE [3655635]" → { name, id }, else null. */
+  function parseGiveMember(value) {
+    const m = String(value || "").match(/^\s*(.*?)\s*\[(\d+)\]\s*$/);
+    return m ? { name: m[1], id: Number(m[2]) } : null;
+  }
+
+  /**
+   * What to say. `mode` is "give" | "add" | null (nothing picked). Warnings are for Give money
+   * only: Add to balance is how a balance is put right.
+   */
+  function giveVerdict({ mode, balance, amount, memberId, payouts, presses, nowMs }) {
+    const out = { over: 0, left: balance - amount, fill: null, repeat: null };
+    if (mode !== "give" || !(amount > 0)) return out;
+    if (amount > balance) {
+      out.over = amount - Math.max(0, balance);
+      if (balance > 0) out.fill = balance;
+    }
+    const seen = (payouts || [])
+      .filter((p) => Number(p.amount) === amount && nowMs - Date.parse(p.at) < GIVE_REPEAT_MS)
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+    const pressed = (presses || [])
+      .filter((p) => p.id === memberId && p.amount === amount && nowMs - p.at >= 0 && nowMs - p.at < GIVE_PRESS_MS)
+      .sort((a, b) => b.at - a.at)[0];
+    if (seen) out.repeat = { kind: "seen", at: Date.parse(seen.at), by: seen.banker || null };
+    else if (pressed) out.repeat = { kind: "pressed", at: pressed.at, by: null };
+    return out;
+  }
+
+  function givePresses(nowMs = Date.now()) {
+    const list = lsGet(GIVE_PRESS_KEY);
+    return (Array.isArray(list) ? list : []).filter((p) => p && nowMs - Number(p.at) < GIVE_PRESS_MS);
+  }
+  function noteGivePress(id, amount, nowMs = Date.now()) {
+    lsSet(GIVE_PRESS_KEY, [...givePresses(nowMs), { id, amount, at: nowMs }].slice(-20));
+  }
+
+  function onGivePage(loc) {
+    return /\/factions\.php$/.test(loc.pathname) && /tab=controls/.test(loc.hash);
+  }
+
+  /** The money half of Torn's form, found by its wording rather than its class names. */
+  function findGiveForm(root) {
+    let best = null; // the SMALLEST match: a search box up the page also climbs to this text
+    for (const input of root.querySelectorAll("input")) {
+      if (input.type === "hidden" || input.type === "radio" || input.type === "checkbox" || input.closest("#tocw-give")) continue;
+      if (parseGiveMember(input.value)) continue; // the member box, not the amount
+      let box = input.parentElement;
+      for (let i = 0; box && box !== root && i < 9; i++, box = box.parentElement) {
+        const line = parseGiveBalance(giveText(box));
+        if (!line) continue;
+        const member = [...box.querySelectorAll("input")].map((x) => parseGiveMember(x.value)).find(Boolean);
+        if (!member) continue;
+        const radios = [...box.querySelectorAll('input[type="radio"]')];
+        if (radios.length < 2) continue; // not wide enough yet to hold the two choices
+        if (radios.length > 2) break;    // wide enough to hold the points half as well
+        const picked = radios.find((r) => r.checked);
+        const size = (box.textContent || "").length;
+        if (!best || size < best.size) best = { size, box, input, member, balance: line.balance, mode: picked ? giveRadioMode(picked, box) : null };
+        break;
+      }
+    }
+    return best;
+  }
+  /** The box's text without our own panel (which also talks about balances). */
+  function giveText(box) {
+    const own = box.querySelector("#tocw-give");
+    const text = box.textContent || "";
+    return own ? text.replace(own.textContent || "", "") : text;
+  }
+  function giveRadioMode(radio, box) {
+    const label = (radio.id && [...box.querySelectorAll("label")].find((l) => l.htmlFor === radio.id)) || radio.closest("label");
+    const words = `${radio.id} ${radio.value} ${label ? label.textContent : radio.nextSibling?.textContent || ""}`;
+    if (/add[\s-]*to[\s-]*balance/i.test(words)) return "add";
+    return /give[\s-]*money/i.test(words) ? "give" : null;
+  }
+
+  const giveState = { memberId: 0, at: 0, loading: false, data: null, sig: "" };
+
+  async function loadGivePayouts(id, force) {
+    const G = giveState;
+    if (G.memberId !== id) { G.memberId = id; G.at = 0; G.data = null; }
+    if (!hasBank() || G.loading || (!force && Date.now() - G.at < GIVE_PAYOUTS_MS)) return;
+    G.loading = true;
+    G.at = Date.now();
+    try {
+      const data = await callFunction("member-bank", { action: "payouts", id });
+      if (G.memberId === id) G.data = data && data.canView ? data : null;
+    } catch {
+      /* not a banker, an older server, offline: the balance warning needs none of it */
+    } finally {
+      G.loading = false;
+      drawGivePanel();
+    }
+  }
+
+  function givePanelHtml(form, amount, verdict, data, nowMs) {
+    const name = escapeHtml(form.member.name);
+    const when = (at) => agoText(new Date(at).toISOString(), nowMs);
+    const parts = [`<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;"><strong style="color:#8ab8ff;letter-spacing:.05em;">OVERSEER</strong><span>${name} has <strong>${giveMoney(form.balance)}</strong></span></div>`];
+    const alert = (html) => `<div role="alert" style="background:#3d1419;border:1px solid #8a2f36;border-radius:6px;padding:9px 10px;color:#ffd9d9;">${html}</div>`;
+    if (verdict.repeat) {
+      parts.push(alert(verdict.repeat.kind === "seen"
+        ? `<strong>Already paid?</strong> ${name} was sent ${money(amount)} ${when(verdict.repeat.at)}${verdict.repeat.by ? ` by ${escapeHtml(verdict.repeat.by)}` : ""}. Only send it again if they are owed it twice.`
+        : `<strong>Already pressed?</strong> You pressed Give Money for this same amount ${when(verdict.repeat.at)}. Check the faction news before pressing it again.`));
+    }
+    if (verdict.over > 0) {
+      const short = form.balance > 0
+        ? `That is ${money(verdict.over)} more than ${name} has.`
+        : form.balance < 0
+          ? `${name} has nothing left to withdraw, and is already ${money(-form.balance)} over.`
+          : `${name} has nothing left to withdraw.`;
+      parts.push(alert(`<strong>${short}</strong> Giving it takes them to ${giveMoney(verdict.left)}.
+        <div style="margin-top:5px;">War pay or a gift? Use <strong>Add to balance</strong> first, then give it.</div>
+        ${verdict.fill ? `<button type="button" id="tocw-give-fill" style="margin-top:8px;cursor:pointer;padding:7px 11px;border-radius:5px;border:0;background:#cf2f2f;color:#fff;font-weight:700;">Fill ${money(verdict.fill)} instead</button>` : ""}`));
+    } else if (form.mode === "give" && amount > 0 && !verdict.repeat) {
+      parts.push(`<div style="color:#7fe0b0;">Within balance. ${giveMoney(verdict.left)} left after this.</div>`);
+    }
+    if (data && data.payouts.length) {
+      parts.push(`<div><div style="color:#9aa7b8;margin-bottom:3px;">Last payouts Overseer saw · ${money(data.total)} in ${Number(data.windowDays) || 30} days</div>${data.payouts.map((p) =>
+        `<div style="display:flex;gap:8px;justify-content:space-between;border-top:1px solid #232c3a;padding:5px 0;"><span><strong>${money(p.amount)}</strong>${p.banker ? ` by ${escapeHtml(p.banker)}` : ""}${p.note ? ` <span style="color:#9aa7b8;">· ${escapeHtml(p.note)}</span>` : ""}${p.requested ? "" : ` <span style="color:#f0b54a;">· no request</span>`}</span><span style="color:#9aa7b8;white-space:nowrap;">${escapeHtml(agoText(p.at, nowMs))}</span></div>`).join("")}</div>`);
+    }
+    return parts.join("");
+  }
+  function giveMoney(n) { return n < 0 ? `−${money(-n)}` : money(n); }
+
+  function drawGivePanel() {
+    const old = document.getElementById("tocw-give");
+    const form = onGivePage(location) ? findGiveForm(document.body) : null;
+    if (!form) { old?.remove(); giveState.sig = ""; return; }
+    const nowMs = Date.now();
+    const amount = Number(String(form.input.value || "").replace(/[^\d]/g, "")) || 0;
+    void loadGivePayouts(form.member.id, false);
+    const data = giveState.memberId === form.member.id ? giveState.data : null;
+    const verdict = giveVerdict({ mode: form.mode, balance: form.balance, amount, memberId: form.member.id, payouts: data?.payouts, presses: givePresses(nowMs), nowMs });
+    const html = givePanelHtml(form, amount, verdict, data, nowMs);
+    if (old && old.parentElement === form.box && giveState.sig === html) return;
+    giveState.sig = html;
+    let panel = old && old.parentElement === form.box ? old : null;
+    if (!panel) {
+      old?.remove();
+      panel = document.createElement("div");
+      panel.id = "tocw-give";
+      panel.style.cssText = "clear:both;margin:10px;padding:10px 12px;background:#11161f;border:1px solid #2f3b4d;border-radius:8px;color:#e6ebf2;font:12px/1.45 Arial,Helvetica,sans-serif;display:flex;flex-direction:column;gap:8px;text-align:left;";
+      form.box.appendChild(panel);
+    }
+    panel.innerHTML = html;
+    panel.querySelector("#tocw-give-fill")?.addEventListener("click", () => {
+      setNativeValue(form.input, String(verdict.fill));
+      drawGivePanel();
+    });
+  }
+
+  function startGiveWatch() {
+    if (!/\/factions\.php$/.test(location.pathname)) return;
+    const draw = () => {
+      try { drawGivePanel(); } catch (error) { console.warn("[Torn Overseer Chain Watch] give-money panel", error); }
+    };
+    setInterval(() => { if (document.visibilityState === "visible") draw(); }, 1000);
+    for (const type of ["input", "change"]) document.addEventListener(type, () => { if (onGivePage(location)) draw(); }, true);
+    // Remember a press of Torn's own button, so the same amount again is questioned at once —
+    // Overseer needs up to a minute to see a payment. Only watches; the press is the banker's.
+    document.addEventListener("click", (event) => {
+      if (!onGivePage(location)) return;
+      const button = event.target?.closest?.("button, input[type=submit], a, [role=button]");
+      if (!button || !/^\s*give money\s*$/i.test(button.value || button.textContent || "")) return;
+      const form = findGiveForm(document.body);
+      if (!form || form.mode !== "give" || !form.box.contains(button)) return;
+      const amount = Number(String(form.input.value || "").replace(/[^\d]/g, "")) || 0;
+      if (amount <= 0) return;
+      const id = form.member.id;
+      // After this press is handled, so the warning is about the NEXT one.
+      setTimeout(() => { noteGivePress(id, amount); draw(); }, 0);
+      setTimeout(() => void loadGivePayouts(id, true), 75_000);
+    }, true);
+    draw();
   }
 
   function startBankWatch() {
@@ -7651,6 +7881,7 @@
     // never resets the user's scroll position or fights their interaction between polls.
     setInterval(tick, 1000);
     startBankWatch();
+    startGiveWatch();
     // v0.31.0: on Torn's attack page, tell the War Room who you are fighting (Assist).
     startFightWatch();
     // v0.32.0: the War tab (peek a minute, full state while it's on screen) and the claim
@@ -7803,6 +8034,17 @@
         recipientMatches,
         bodyLines,
         fillEditor,
+        tornFetch,
+        tornLegacyFaction,
+        tornPauseLeft,
+        TORN_PAUSE_KEY,
+        parseGiveBalance,
+        parseGiveMember,
+        giveVerdict,
+        giveState,
+        findGiveForm,
+        drawGivePanel,
+        startGiveWatch,
         setNativeValue,
         availableTabs,
         renderBankTab,
