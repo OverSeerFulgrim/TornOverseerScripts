@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Trading (beta)
 // @namespace    torn-overseer
-// @version      0.9.11
+// @version      0.9.12
 // @description  Beta of the Overseer trading module: prices trades from your Overseer pricelist, fills your bazaar from your Overseer sell list, fills the items you picked on Overseer's Best trader card into a trade, shows cheaper bazaars on the item market, a Price check on any item and after-fee profit on the stock market. Fills boxes only — never presses a Torn button for you.
 // @author       OverSeerFulgrim
 // @license      All rights reserved
@@ -1780,7 +1780,43 @@
     return parsed;
   }
 
+  // WO-230: one pause both Overseer scripts obey. Torn allows 100 requests a minute per
+  // ACCOUNT, so when either script is told "too many requests" (error 5) both must ease off;
+  // before this, one backed off while the other kept asking. Torn's own origin storage, so
+  // every tab sees it. Only a time is stored. Same key and rules in both scripts.
+  const TORN_PAUSE_KEY = "ovs_torn_pause_until";
+  const TORN_PAUSE_MS = 60_000;
+  /** Milliseconds left of the pause. A time further off than one pause is junk, not a wait. */
+  function tornPauseLeft(until, nowMs) {
+    const left = Number(until) - nowMs;
+    return Number.isFinite(left) && left > 0 && left <= TORN_PAUSE_MS ? left : 0;
+  }
+  function tornPausedFor() {
+    try { return tornPauseLeft(localStorage.getItem(TORN_PAUSE_KEY), Date.now()); } catch { return 0; }
+  }
+  function startTornPause() {
+    if (tornPausedFor() > 0) return; // already waiting: never push it back
+    try { localStorage.setItem(TORN_PAUSE_KEY, String(Date.now() + TORN_PAUSE_MS)); } catch { /* storage off */ }
+  }
+  function isTornApi(url) { return /^https:\/\/api\.torn\.com\//.test(String(url)); }
+  /** Torn's "too many requests", which arrives inside a 200 answer. */
+  function isTornLimited(res) { return Number(res && res.error && res.error.code) === 5; }
+  const TORN_LIMIT_TEXT = "too many requests. Torn allows 100 a minute across all your scripts, so Overseer is waiting a minute.";
+
+  /**
+   * Every request goes through here. A Torn read during the shared pause is answered with the
+   * same "too many requests" Torn gave, without asking, so each caller's own handling applies.
+   */
   async function requestJson(url, options = {}) {
+    if (!isTornApi(url)) return sendJson(url, options);
+    if (tornPausedFor() > 0) return { error: { code: 5, error: TORN_LIMIT_TEXT } };
+    const res = await sendJson(url, options);
+    if (!isTornLimited(res)) return res;
+    startTornPause();
+    return { error: { code: 5, error: TORN_LIMIT_TEXT } };
+  }
+
+  async function sendJson(url, options = {}) {
     const method = options.method || "GET";
     const headers = withRegion(url, options.headers || {});
     const data = options.body == null ? undefined : JSON.stringify(options.body);
@@ -5199,7 +5235,7 @@
 
   if (!IS_BROWSER) {
     if (typeof module === "object" && module && module.exports) {
-      module.exports = { rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, sellNeedsRefresh, SELL_REFRESH_MS, freeProfitText, costUnknown, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
+      module.exports = { requestJson, tornPauseLeft, isTornLimited, TORN_PAUSE_KEY, TORN_PAUSE_MS, rememberTradePartner, tradePartnerFor, parseTradeUser, tradeTargetFor, TRADE_TARGET_MS, isAddItemsStep, pickForRow, tradeFillQty, mvName, pctMvLabel, undersellAdvice, traderProfileUrl, QUOTE_CACHE_MS, lowCachePut, lowCacheGet, sheetSpot, changeKind, passWorthy, WATCH_NOISE, dealsPollDue, DEALS_CLAIM_MS, passDelay, marketPctDeal, stripPctLook, isTimeoutError, withRegion, RETRY_READS, sellCachePut, sellCacheGet, canFillFrom, SELL_CACHE_FILL_MS, sellNeedsRefresh, SELL_REFRESH_MS, freeProfitText, costUnknown, keyStatusLabel, usesOf, keepsOne, keepQty, reserveQty, matchesUse, keepOffIds, toggleKeepOff, priceMatches, ITEM_USES, stripCards, stripCountLabel, stripMinHeight, STRIP_SHOW, isTradingPage, dealKey, unseenDeals, dealMinOf, splitDealsByMin, dealBadge, itemMarketDealFor, mergeDeals, pickMarketChecks, minutesAgo, priceLineIndex, liveMarketDeals, prefs, saveSessionToken, keyTag, vsCheapest, targetsAge, parseStock, maxAffordable, tradeSignature, routeFor, parseTradeHash, parseItemLine, parseItemNode, rarityFromClasses, pendingMoneyFor, fillMoneyBlocked, parseMoney, fmtMoney, clampPct, driftPct, manageVerdict, MANAGE_OFF_PCT, fixPrice, REPRICE_DEFAULTS, repriceRulesOf, repriceVerdict, waitGate, FLAG_WAIT_MS, moneyGuard, compareVersions, stockSnapshotItems, snapshotDue, settleOnce, addFillEvent, tradeFillEvents, FILL_EVENT_CAP, netAfterFee, flipAtMarket, traderOver, notSellingLine, sellModeOf, showsMarketPct, resaleFor, resaleCapFor, resaleLabel, resaleVerdict, realisticResale, belowCost, itemMarketLowFrom, verdictIsGreen, bazaarWorth, prefillQty, freeLabel, balanceStock, isMaxLabel, stockSaleFee, stockPayout, stockLotNet, stockBreakeven, perkSharesFor, stockVerdict, perkWarning, sellPreview, portfolioSummary };
     }
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
