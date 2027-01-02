@@ -56,7 +56,7 @@ a way in without one. When the linked chain is over, the panel offers a one-clic
   Torn's. It says **STALE** rather than showing a frozen number as if it were live.
 - **Chain warm-up** is labelled as such — below 10 hits there is no chain yet.
 - **Leadership only:** a Command bar under Torn's faction tabs with your faction's highlights, and your
-  faction's message templates on Torn's Compose page. It fills the message in; you press Send. Turn it
+  faction's message templates on Torn's Compose page, pictures and links included. It fills the message in; you press Send. Turn it
   off in Settings. Where the Overseer browser extension is installed, the extension shows these instead.
 - **Shift roster** with signup, current/next watcher, unmanned-shift warnings, and a handoff
   check before your shift ends. Names link to Torn profiles.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Overseer Chain Watch
 // @namespace    torn-overseer
-// @version      0.39.0
+// @version      0.40.0
 // @description  Watcher-focused chain HUD, docked as an Overseer bar in Torn's sidebar (pop it out for the full panel): zero-lag live drop timer + hits from Torn, opt-in drop/shift alarms (sound/vibrate/flash), active + your-slot highlight, shift signup, and the War Room (reserve targets, claims, war rules) during a war. Leadership also gets the Command bar on the faction page and message templates on the Compose page. Read-only — never attacks for you.
 // @author       OverSeerFulgrim, BreadHerring
 // @license      MIT
@@ -43,7 +43,7 @@
   const VERSION =
     (typeof GM_info === "object" && GM_info && GM_info.script && typeof GM_info.script.version === "string"
       ? GM_info.script.version
-      : "") || "0.39.0";
+      : "") || "0.40.0";
   const UPDATE_URL = "https://raw.githubusercontent.com/OverSeerFulgrim/TornOverseerScripts/main/Torn-Overseer-Chain-Watch.user.js";
   // The Overseer web app host — used for the "open the site to publish" deep-link and the
   // manual paste-a-link placeholder in Settings. (The script no longer runs on the site;
@@ -7886,7 +7886,17 @@ var OverseerPages = (() => {
   var TEMPLATE_SUBJECT_MAX = 50;
   var TEMPLATE_BODY_MAX = 4e3;
   var OWN_GROUP = "Your templates";
-  var builtIn = (id, group, name, when, subject, shortSubject, body) => ({ id, group, name, when, subject, shortSubject, body, own: false, edited: false });
+  var builtIn = (id, group, name, when, subject, shortSubject, body, format = "text") => ({ id, group, name, when, subject, shortSubject, body, own: false, edited: false, format, made: null });
+  var box = (inner) => `<div style="margin:6px 0;padding:12px 16px;border:1px solid #7a2328;border-radius:8px;background-color:#141114;color:#c3c9d3;">
+  ${inner}
+</div>`;
+  var step = (n, title, text) => box(`<a href="PASTE-LINK-${n}" style="color:#8fb8ff;"><b>${n}. ${title}</b></a><br>${text}`);
+  var ONBOARDING_CARD = [
+    box('<b style="color:#ffffff;">Welcome to {faction}, {name}!</b><br>Your first 72 hours: three things. Everything else can wait.'),
+    step(1, "Set up your Yata account", "Click for the guide"),
+    step(2, "Join our Discord and verify", "Click for the invite"),
+    step(3, "Learn how our OCs work", "Click for the guide")
+  ].join("\n");
   var BUILT_IN_TEMPLATES = [
     builtIn(
       "checkin",
@@ -7925,6 +7935,16 @@ var OverseerPages = (() => {
       "Hey {name}, welcome to {faction}!\n\nWhile you are a Recruit, do each of these:\n{recruit steps}\n\nYour progress is tracked on the faction dashboard under Overview → Onboarding. Any questions, ask an officer — good hunting!"
     ),
     builtIn(
+      "onboarding",
+      "New members",
+      "New member onboarding",
+      "First steps, with pictures and links",
+      "Welcome to {faction}!",
+      "Welcome!",
+      ONBOARDING_CARD,
+      "html"
+    ),
+    builtIn(
       "congrats",
       "New members",
       "Promotion congrats",
@@ -7947,12 +7967,33 @@ var OverseerPages = (() => {
   function isOwnTemplateId(id) {
     return typeof id === "string" && /^own_[a-z0-9]{6,32}$/.test(id);
   }
+  var formatOf = (v) => v === "html" ? "html" : "text";
+  var madeOf = (s) => ({
+    createdBy: s.created_by_name?.trim() || null,
+    createdAt: s.created_at ?? null,
+    updatedBy: s.updated_by_name?.trim() || null,
+    updatedAt: s.updated_at ?? null
+  });
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function templateStamp(iso) {
+    const d = new Date(iso ?? "");
+    if (Number.isNaN(d.getTime())) return "";
+    return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}, ${d.toISOString().slice(11, 16)} TCT`;
+  }
+  function templateMadeBy(t) {
+    if (!t.made) return null;
+    const m = t.made;
+    const created = t.own && m.createdBy != null;
+    return { who: (created ? m.createdBy : m.updatedBy) ?? "Leadership", at: templateStamp(created ? m.createdAt : m.updatedAt) };
+  }
   function mergeTemplates(saved) {
     const byId = new Map(saved.map((s) => [s.id, s]));
     const out = BUILT_IN_TEMPLATES.map((t) => {
       const s = byId.get(t.id);
       if (!s) return t;
-      return { ...t, subject: s.subject, body: s.body, edited: s.subject !== t.subject || s.body !== t.body };
+      const format = formatOf(s.format);
+      const edited = s.subject !== t.subject || s.body !== t.body || format !== t.format;
+      return { ...t, subject: s.subject, body: s.body, format, edited, made: edited ? madeOf(s) : null };
     });
     const own = saved.filter((s) => isOwnTemplateId(s.id)).map((s) => ({
       id: s.id,
@@ -7963,10 +8004,248 @@ var OverseerPages = (() => {
       body: s.body,
       shortSubject: null,
       own: true,
-      edited: false
+      edited: false,
+      format: formatOf(s.format),
+      made: madeOf(s)
     }));
     own.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id));
     return [...out, ...own];
+  }
+  var TAGS = /* @__PURE__ */ new Set([
+    "a",
+    "b",
+    "blockquote",
+    "br",
+    "center",
+    "div",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "ol",
+    "p",
+    "s",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "u",
+    "ul"
+  ]);
+  var VOID_TAGS = /* @__PURE__ */ new Set(["br", "hr", "img"]);
+  var DROP_WHOLE = /* @__PURE__ */ new Set([
+    "applet",
+    "audio",
+    "canvas",
+    "embed",
+    "frameset",
+    "iframe",
+    "math",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "plaintext",
+    "script",
+    "select",
+    "style",
+    "svg",
+    "template",
+    "textarea",
+    "title",
+    "video",
+    "xmp"
+  ]);
+  var BLOCK = "p|div|table|tbody|thead|tfoot|tr|td|th|ul|ol|li|h[1-6]|hr|br|blockquote|center";
+  var STYLES = /* @__PURE__ */ new Set([
+    "background-color",
+    "background-image",
+    "background-position",
+    "background-repeat",
+    "border",
+    "border-bottom",
+    "border-collapse",
+    "border-color",
+    "border-left",
+    "border-radius",
+    "border-right",
+    "border-spacing",
+    "border-style",
+    "border-top",
+    "border-width",
+    "color",
+    "display",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "height",
+    "letter-spacing",
+    "line-height",
+    "margin",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "max-width",
+    "min-height",
+    "padding",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "table-layout",
+    "text-align",
+    "text-decoration",
+    "text-transform",
+    "vertical-align",
+    "width"
+  ]);
+  var QUIET_ATTR = /^(data-|aria-|class$|id$|target$|rel$|role$|draggable$|contenteditable$|loading$|referrerpolicy$|srcset$|sizes$)/;
+  var PLACEHOLDER = /^PASTE-LINK-\d{1,2}$/;
+  var ENTITIES = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+    tab: "	",
+    newline: "\n",
+    colon: ":",
+    lpar: "(",
+    rpar: ")",
+    sol: "/",
+    bsol: "\\"
+  };
+  function decode(text) {
+    return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?/gi, (all, dec, hex, name) => {
+      if (name) return ENTITIES[name.toLowerCase()] ?? all;
+      const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+      return code > 0 && code <= 1114111 && !(code >= 55296 && code <= 57343) ? String.fromCodePoint(code) : "";
+    });
+  }
+  var escapeHtml = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  var safeText = (text) => text.replace(/&(?!(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});)/gi, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  var SPACES = /[\u0000-\u0020\u007f-\u00a0\u2028\u2029]+/g;
+  function safeUrl(raw, picture) {
+    const url = raw.replace(SPACES, "");
+    if (!url || url.length > 1e3 || url.includes("\\")) return null;
+    if (!picture && (PLACEHOLDER.test(url) || /^#[\w/=&?.-]*$/.test(url))) return url;
+    if (picture ? /^https:\/\/[^/]/i.test(url) : /^https?:\/\/[^/]/i.test(url)) return url;
+    if (/^\/(?!\/)/.test(url)) return url;
+    return !picture && /^\w+\.php([?#]|$)/i.test(url) ? `/${url}` : null;
+  }
+  function safeStyle(raw, removed) {
+    const out = [];
+    for (const part of raw.split(/;(?![^(]*\))/)) {
+      const at = part.indexOf(":");
+      if (at < 0) continue;
+      const prop = part.slice(0, at).trim().toLowerCase();
+      const value = part.slice(at + 1).replace(/!\s*important/gi, "").replace(/\s+/g, " ").trim();
+      if (!prop || !value) continue;
+      if (prop === "background-image") {
+        const url = /^url\(\s*['"]?(https:\/\/[^'"()\s\\]+)['"]?\s*\)$/i.exec(value)?.[1];
+        if (url && url.length <= 1e3) out.push(`${prop}:url(${url})`);
+        else removed.add(prop);
+        continue;
+      }
+      const bad = value.length > 200 || /[\\<>{}@&]|\/\*|url\s*\(|expression|script:/i.test(value) || prop.startsWith("margin") && /-\s*[\d.]/.test(value);
+      if (!STYLES.has(prop) || bad) {
+        if (!prop.startsWith("-") && !prop.startsWith("mso")) removed.add(prop);
+        continue;
+      }
+      out.push(`${prop}:${value}`);
+    }
+    return out.length > 0 ? `${out.join(";")};` : "";
+  }
+  var SIZE = /^\d{1,4}%?$/;
+  function safeAttributes(tag, raw, removed) {
+    const kept = /* @__PURE__ */ new Map();
+    for (const m of raw.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+      const name = m[1].toLowerCase();
+      const value = decode(m[2] ?? m[3] ?? m[4] ?? "");
+      if (kept.has(name)) continue;
+      let ok = null;
+      if (name === "style") ok = safeStyle(value, removed) || null;
+      else if (name === "href" && tag === "a") ok = safeUrl(value, false);
+      else if (name === "src" && tag === "img") ok = safeUrl(value, true);
+      else if (name === "alt" && tag === "img" || name === "title") ok = value.slice(0, 200);
+      else if ((name === "width" || name === "height") && /^(img|table|td|th|hr)$/.test(tag)) ok = SIZE.test(value.trim()) ? value.trim() : null;
+      else if (/^(colspan|rowspan)$/.test(name) && /^t[dh]$/.test(tag)) ok = /^\d{1,2}$/.test(value) ? value : null;
+      else if (/^(border|cellpadding|cellspacing)$/.test(name) && /^(table|img)$/.test(tag)) ok = /^\d{1,2}$/.test(value) ? value : null;
+      else if (/^(align|valign)$/.test(name)) ok = /^[a-z]{3,8}$/i.test(value) ? value.toLowerCase() : null;
+      if (ok != null) kept.set(name, ok);
+      else if (name === "href" && value) removed.add("a link that is not a web address");
+      else if (name === "src" && value) removed.add("a picture that is not on https");
+      else if (name !== "style" && !QUIET_ATTR.test(name)) removed.add(name);
+    }
+    return [...kept].map(([k, v]) => ` ${k}="${escapeHtml(v)}"`).join("");
+  }
+  function cleanHtml(source) {
+    const removed = /* @__PURE__ */ new Set();
+    const open = [];
+    let out = "";
+    const closeTo = (index) => {
+      while (open.length > index) out += `</${open.pop()}>`;
+    };
+    const text = source.replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
+    const token = /<!--[\s\S]*?(?:-->|$)|<[!?][^>]*(?:>|$)|<(\/?)([a-z][a-z0-9:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/gi;
+    let at = 0;
+    for (let m = token.exec(text); m; m = token.exec(text)) {
+      out += safeText(text.slice(at, m.index));
+      at = token.lastIndex;
+      const tag = m[2]?.toLowerCase();
+      if (!tag) continue;
+      if (m[1]) {
+        const i = open.lastIndexOf(tag);
+        if (i >= 0) closeTo(i);
+        continue;
+      }
+      if (DROP_WHOLE.has(tag)) {
+        removed.add(tag);
+        const end = new RegExp(`</${tag}[^>]*>`, "gi");
+        end.lastIndex = at;
+        at = end.exec(text) ? end.lastIndex : text.length;
+        token.lastIndex = at;
+        continue;
+      }
+      if (!TAGS.has(tag)) {
+        removed.add(tag);
+        continue;
+      }
+      if (tag === "a" && open.includes("a")) closeTo(open.lastIndexOf("a"));
+      const attributes = safeAttributes(tag, m[3], removed);
+      if (tag === "img" && !attributes.includes(' src="')) continue;
+      out += `<${tag}${attributes}>`;
+      if (!VOID_TAGS.has(tag)) open.push(tag);
+    }
+    out += safeText(text.slice(at));
+    closeTo(0);
+    return { html: out.trim(), removed: [...removed] };
+  }
+  function tightHtml(source) {
+    return cleanHtml(source).html.replace(/\s+/g, " ").replace(new RegExp(`(</?(?:${BLOCK})(?: [^>]*)?>) +`, "g"), "$1").replace(new RegExp(` +(?=</?(?:${BLOCK})[ >])`, "g"), "");
+  }
+  function htmlLinks(source) {
+    return [...cleanHtml(source).html.matchAll(/<a(?: [^>]*?)? href="([^"]*)"/g)].map((m) => {
+      const href = decode(m[1]);
+      return PLACEHOLDER.test(href) ? null : href.startsWith("/") ? `https://www.torn.com${href}` : href;
+    });
   }
   var bullets = (lines) => lines.map((l) => `• ${l}`).join("\n");
   function fillList(text, code, lines) {
@@ -7991,22 +8270,38 @@ var OverseerPages = (() => {
     });
     return out.join("\n\n");
   }
+  function fillHtml(source, ctx, us) {
+    const list2 = (lines) => lines.length > 0 ? lines.map((l) => `• ${escapeHtml(l)}`).join("<br>") : "Nothing right now";
+    const values = [
+      ["{flags}", list2(ctx.flags)],
+      ["{rules}", list2(ctx.rules)],
+      ["{recruit steps}", list2(ctx.recruitSteps)],
+      ["{faction}", escapeHtml(us)],
+      ["{sender}", escapeHtml(ctx.senderName ?? us)],
+      ["{name}", escapeHtml(ctx.memberName)]
+    ];
+    return tightHtml(source).replace(/ href="PASTE-LINK-\d+"/g, "").replace(/<[^>]*>|\{(?:flags|rules|recruit steps|faction|sender|name)\}/g, (part) => part.startsWith("<") ? values.slice(3).reduce((t, [code, v]) => t.split(code).join(v), part) : values.find(([code]) => code === part)[1]);
+  }
   function fillTemplate(template, ctx) {
     const faction = ctx.factionName?.trim() || null;
     const us = faction ?? "the faction";
+    const words = (text) => text.split("{faction}").join(us).split("{sender}").join(ctx.senderName ?? us).split("{name}").join(ctx.memberName);
     let body = template.body;
+    if (template.format === "html") body = fillHtml(body, ctx, us);
+    else body = words(fillWords(body, ctx)).slice(0, TEMPLATE_BODY_MAX);
+    let subject = words(template.subject).trim();
+    const noName = !faction && template.subject.includes("{faction}");
+    if (template.shortSubject && (noName || subject.length > TEMPLATE_SUBJECT_MAX)) subject = template.shortSubject;
+    return { subject: subject.slice(0, TEMPLATE_SUBJECT_MAX).trim(), body };
+  }
+  function fillWords(text, ctx) {
+    let body = text;
     if (!ctx.senderName) {
       body = body.split("\n").filter((l) => l.trim() !== "— {sender}").join("\n").replace(/it’s \{sender\} from /g, "this is ").trimEnd();
     }
     body = fillList(body, "{flags}", ctx.flags);
     body = fillList(body, "{rules}", ctx.rules);
-    body = fillList(body, "{recruit steps}", ctx.recruitSteps);
-    const words = (text) => text.split("{faction}").join(us).split("{sender}").join(ctx.senderName ?? us).split("{name}").join(ctx.memberName);
-    body = words(body).slice(0, TEMPLATE_BODY_MAX);
-    let subject = words(template.subject).trim();
-    const noName = !faction && template.subject.includes("{faction}");
-    if (template.shortSubject && (noName || subject.length > TEMPLATE_SUBJECT_MAX)) subject = template.shortSubject;
-    return { subject: subject.slice(0, TEMPLATE_SUBJECT_MAX).trim(), body };
+    return fillList(body, "{recruit steps}", ctx.recruitSteps);
   }
 
   // src/model/read.ts
@@ -8046,7 +8341,17 @@ var OverseerPages = (() => {
   }
   function parseTemplates(raw) {
     const o = obj(raw);
-    const saved = (Array.isArray(o.templates) ? o.templates : []).map(obj).map((t) => ({ id: str(t.id) ?? "", name: str(t.name), subject: str(t.subject) ?? "", body: str(t.body) ?? "" })).filter((t) => t.id && t.subject && t.body);
+    const saved = (Array.isArray(o.templates) ? o.templates : []).map(obj).map((t) => ({
+      id: str(t.id) ?? "",
+      name: str(t.name),
+      subject: str(t.subject) ?? "",
+      body: str(t.body) ?? "",
+      format: str(t.format),
+      created_by_name: str(t.created_by_name),
+      created_at: str(t.created_at),
+      updated_by_name: str(t.updated_by_name),
+      updated_at: str(t.updated_at)
+    })).filter((t) => t.id && t.subject && t.body);
     const fill = obj(o.fill);
     const lines = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
     return {
@@ -8057,7 +8362,7 @@ var OverseerPages = (() => {
   function writeMail(set, id, to, issues) {
     const template = set.templates.find((t) => t.id === id);
     if (!template) return null;
-    return fillTemplate(template, {
+    const mail = fillTemplate(template, {
       memberName: to?.name ?? "[name]",
       factionName: set.fill.faction,
       senderName: set.fill.sender,
@@ -8065,7 +8370,13 @@ var OverseerPages = (() => {
       rules: set.fill.rules,
       recruitSteps: set.fill.recruitSteps
     });
+    return { ...mail, format: template.format };
   }
+  function missingLinks(set, id) {
+    const t = set.templates.find((x) => x.id === id);
+    return t?.format === "html" ? htmlLinks(t.body).filter((href) => href == null).length : 0;
+  }
+  var isRichMail = (editorHtml) => /<(?:img|a|table)\b[^>]/i.test(cleanHtml(editorHtml).html);
   var OLD_FLAGS_MS = 24 * 36e5;
   function oldFlagsAge(set, id, to, v, nowMs) {
     const t = set.templates.find((x) => x.id === id);
@@ -8088,11 +8399,11 @@ var OverseerPages = (() => {
     for (const mails of Object.values(out)) mails.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     return out;
   }
-  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   function mailStamp(iso) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()} · ${iso8(d)} TCT`;
+    return `${MONTHS2[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()} · ${iso8(d)} TCT`;
   }
   var iso8 = (d) => d.toISOString().slice(11, 16);
   function sendOutcome(s) {
@@ -8434,6 +8745,12 @@ var OverseerPages = (() => {
 .ovs .ovs-pop-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 .ovs .ovs-tpl { display: flex; align-items: center; gap: 12px; padding: 6px 10px; }
 .ovs .ovs-tpl + .ovs-tpl { border-top: 1px solid var(--o-line); }
+.ovs .ovs-made { flex: 0 0 170px; min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: #b0b0b9; }
+.ovs .ovs-made b, .ovs .ovs-made span { display: block; }
+.ovs .ovs-made b { font-size: 13px; color: #ececef; }
+.ovs .ovs-usecol { flex: 0 0 64px; }
+.ovs .ovs-tpl-head, .ovs .ovs-tpl-head .ovs-htext { font-size: 12px; color: #b0b0b9; }
+@media (max-width: 560px) { .ovs .ovs-made { flex-basis: 104px; } .ovs .ovs-tpl { gap: 8px; } }
 
 /* War Room */
 .ovs .ovs-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -8689,6 +9006,8 @@ var OverseerPages = (() => {
   var editorBox = () => ui2.form?.querySelector('[contenteditable="true"]') ?? null;
   var editorText = () => (editorBox()?.innerText ?? "").replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
   var squash = (s) => s.replace(/\s+/g, "");
+  var editorMark = () => [squash(editorText()), ...[...editorBox()?.querySelectorAll("img") ?? []].map((i) => i.getAttribute("src") ?? "")].join("|");
+  var untouched = () => ui2.used != null && ui2.used.mark === editorMark();
   function fire(el, type) {
     const View = el.ownerDocument.defaultView ?? window;
     el.dispatchEvent(new View.Event(type, { bubbles: true }));
@@ -8699,7 +9018,24 @@ var OverseerPages = (() => {
     else input.value = value;
     for (const e of events) fire(input, e);
   }
-  function fillEditor(editor, text) {
+  function fillEditorHtml(editor, html) {
+    editor.focus();
+    const same = () => cleanHtml(editor.innerHTML).html.replace(/\s+/g, "") === cleanHtml(html).html.replace(/\s+/g, "");
+    let ok;
+    try {
+      document.execCommand("selectAll", false);
+      document.execCommand("delete", false);
+      ok = document.execCommand("insertHTML", false, html) && same();
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      editor.replaceChildren(...[...doc.body.childNodes].map((n) => document.importNode(n, true)));
+    }
+    fire(editor, "input");
+  }
+  function fillEditorText(editor, text) {
     editor.focus();
     const lines = text.split("\n");
     let ok;
@@ -8724,14 +9060,15 @@ var OverseerPages = (() => {
       fire(editor, "input");
     }
   }
+  var fillEditor = (editor, body, format) => format === "html" ? fillEditorHtml(editor, body) : fillEditorText(editor, body);
   var recipient = () => recipientOf(nameBox()?.value ?? "", ui2.view?.roster ?? []);
   function write(person) {
-    const box = nameBox();
-    if (!box) return;
-    setValue(box, recipientText(person), ["change"]);
+    const box2 = nameBox();
+    if (!box2) return;
+    setValue(box2, recipientText(person), ["change"]);
     ui2.target = person;
     ui2.note = null;
-    if (ui2.used && squash(editorText()) === squash(ui2.used.body)) use(ui2.used.id);
+    if (ui2.used && untouched()) use(ui2.used.id);
     draw2();
   }
   function use(id) {
@@ -8745,12 +9082,13 @@ var OverseerPages = (() => {
     const to = recipient();
     const mail = writeMail(ui2.templates, id, to, to ? ui2.view?.issues[to.id] ?? [] : []);
     if (!mail) return;
-    const before = ui2.used?.before && squash(editorText()) === squash(ui2.used.body) ? ui2.used.before : { subject: subject.value, nodes: [...editor.childNodes].map((n) => n.cloneNode(true)) };
+    const before = ui2.used && untouched() ? ui2.used.before : { subject: subject.value, nodes: [...editor.childNodes].map((n) => n.cloneNode(true)) };
     setValue(subject, mail.subject, ["input", "change"]);
-    fillEditor(editor, mail.body);
-    ui2.used = { id, ...mail, before };
+    fillEditor(editor, mail.body, mail.format);
+    ui2.used = { id, mark: editorMark(), before };
     const age = oldFlagsAge(ui2.templates, id, to, ui2.view, Date.now());
-    const warn = age == null ? void 0 : `These flags are ${formatDuration(age / 1e3)} old, so ${to?.name} may have fixed them since. Check before you send.`;
+    const blank = missingLinks(ui2.templates, id);
+    const warn = blank > 0 ? `${blank === 1 ? "1 link in it has" : `${blank} links in it have`} no address yet. The Leader or a Co-leader can add ${blank === 1 ? "it" : "them"} on Overseer.` : age == null ? void 0 : `These flags are ${formatDuration(age / 1e3)} old, so ${to?.name} may have fixed them since. Check before you send.`;
     ui2.note = { text: to ? `Filled in for ${to.name}. Read it over, then press Send.` : "Filled in. Pick who it is for with Write.", bad: false, undo: true, warn };
     draw2();
   }
@@ -8771,13 +9109,17 @@ var OverseerPages = (() => {
     const to = recipient();
     const siteDraft = document.querySelector("#tocw-compose-banner.ok")?.textContent?.startsWith("Filled from Overseer");
     if (!target || to?.id !== target.id || location.hash.includes("ovw=") || siteDraft) return;
-    const body = editorText();
+    const code = editorBox()?.innerHTML ?? "";
+    const format = isRichMail(code) ? "html" : "text";
+    const words = editorText();
+    const body = format === "html" ? cleanHtml(code).html : words;
     if (!body) return;
     const mail = {
       member_id: target.id,
       template: ui2.used?.id ?? null,
       subject: subjectBox()?.value.trim() || "No subject",
       body,
+      format,
       issues: ui2.view?.issues[target.id] ?? []
     };
     const noticeBefore = noticeText();
@@ -8803,7 +9145,7 @@ var OverseerPages = (() => {
       });
       if (outcome === "sent") {
         stop();
-        void logMail(target, mail);
+        void logMail(target, mail, words || "[pictures]");
       } else if (outcome === "failed" || Date.now() - started > SEND_WAIT_MS) {
         stop();
         ui2.note = { text: "Torn didn't say this mail was sent, so nothing was logged on Overseer.", bad: true };
@@ -8811,10 +9153,10 @@ var OverseerPages = (() => {
       }
     }, 250);
   }
-  async function logMail(to, mail) {
+  async function logMail(to, mail, words) {
     const res = await ask({ type: "mailLog", mail });
     if (res.ok) {
-      ui2.mails[to.id] = [{ by: res.by, at: res.at, subject: mail.subject, body: mail.body, template: null }, ...ui2.mails[to.id] ?? []];
+      ui2.mails[to.id] = [{ by: res.by, at: res.at, subject: mail.subject, body: words, template: null }, ...ui2.mails[to.id] ?? []];
       ui2.note = { text: `Sent to ${to.name}. Logged on their Overseer profile.`, bad: false };
       ui2.target = null;
       ui2.used = null;
@@ -8928,14 +9270,17 @@ var OverseerPages = (() => {
         ui2.templates ? h(
           "div",
           { class: "ovs-hbox" },
-          ...ui2.templates.templates.map(
-            (t) => h(
+          h("div", { class: "ovs-tpl ovs-tpl-head" }, h("span", { class: "ovs-htext" }, "Template"), h("span", { class: "ovs-made" }, "Made by"), h("span", { class: "ovs-usecol" })),
+          ...ui2.templates.templates.map((t) => {
+            const by = templateMadeBy(t);
+            return h(
               "div",
               { class: "ovs-tpl" },
               h("span", { class: "ovs-htext" }, h("b", {}, t.name), h("span", {}, t.when)),
-              h("button", { class: `ovs-btn${ui2.used?.id === t.id ? " ovs-picked" : ""}`, type: "button", "aria-label": `Use template: ${t.name}`, onClick: () => use(t.id) }, ui2.used?.id === t.id ? "Added" : "Use")
-            )
-          )
+              by ? h("span", { class: "ovs-made" }, h("b", {}, by.who), h("span", {}, by.at)) : h("span", { class: "ovs-made" }, "Overseer default"),
+              h("button", { class: `ovs-btn ovs-usecol${ui2.used?.id === t.id ? " ovs-picked" : ""}`, type: "button", "aria-label": `Use template: ${t.name}`, onClick: () => use(t.id) }, ui2.used?.id === t.id ? "Added" : "Use")
+            );
+          })
         ) : ui2.tplError ? null : h("p", { class: "ovs-muted" }, "Loading…")
       );
       ui2.bottomBox.replaceChildren(
@@ -8984,8 +9329,8 @@ var OverseerPages = (() => {
         const label = button instanceof HTMLInputElement ? button.value : button?.textContent ?? "";
         if (label.trim().toLowerCase() === "send") onSend(form);
       }, true);
-      const box = nameBox();
-      if (box) onTrusted(box, "change", () => draw2());
+      const box2 = nameBox();
+      if (box2) onTrusted(box2, "change", () => draw2());
     }
     let drew = false;
     if (!ui2.top?.isConnected) {
@@ -9549,6 +9894,7 @@ var OverseerPages = (() => {
   var OC_TIER_KEYS = OC_TIER_LEVELS.flatMap(
     (n) => [`ocTier${n}High`, `ocTier${n}Low`, `ocTier${n}Off`]
   );
+  var OC_KEEP_KEYS = OC_TIER_LEVELS.map((n) => `ocKeep${n}`);
   var BASE_DEFAULTS = {
     inactiveDays: 7,
     expiringHours: 24,
@@ -9570,7 +9916,7 @@ var OverseerPages = (() => {
   };
   var DEFAULT_THRESHOLDS = {
     ...BASE_DEFAULTS,
-    ...Object.fromEntries(OC_TIER_KEYS.map((k) => [k, 0]))
+    ...Object.fromEntries([...OC_TIER_KEYS, ...OC_KEEP_KEYS].map((k) => [k, 0]))
   };
   var BASE_AREAS = {
     inactiveDays: "members",
@@ -9593,7 +9939,7 @@ var OverseerPages = (() => {
   };
   var THRESHOLD_AREAS = {
     ...BASE_AREAS,
-    ...Object.fromEntries(OC_TIER_KEYS.map((k) => [k, "oc"]))
+    ...Object.fromEntries([...OC_TIER_KEYS, ...OC_KEEP_KEYS].map((k) => [k, "oc"]))
   };
   function posNum(value, fallback) {
     return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
@@ -9610,7 +9956,7 @@ var OverseerPages = (() => {
   function readKey(key, value) {
     if (key === "warReserveOnAttack" || key === "officerAlerts" || key === "ocCprMode") return flag(value);
     if (key === "ocPassRateOff" || key === "ocInactiveOff") return flag(value);
-    if (/^ocTier\d+Off$/.test(key)) return flag(value);
+    if (/^ocTier\d+Off$/.test(key) || /^ocKeep\d+$/.test(key)) return flag(value);
     if (/^ocTier\d+(High|Low)$/.test(key)) return tierCpr(value);
     if (key === "warMemberTeamView") return teamView(value);
     if (key === "respectGoal") return posNum(value, 0);
@@ -10529,7 +10875,7 @@ var OverseerPages = (() => {
     await d.guard();
     return d.cached("mail:templates", 5 * 6e4, force, async () => ({
       ok: true,
-      set: parseTemplates(await d.site("chain-watch", { action: "templates" }))
+      set: parseTemplates(await d.site("chain-watch", { action: "templates", formats: ["html"] }))
     }));
   }
   async function readMails(d, force) {
@@ -10548,7 +10894,8 @@ var OverseerPages = (() => {
       member_id: Number(m.member_id),
       template: typeof m.template === "string" ? m.template : null,
       subject: String(m.subject ?? "").slice(0, 200),
-      body: String(m.body ?? "").slice(0, 1e4),
+      format: m.format === "html" ? "html" : "text",
+      body: String(m.body ?? "").slice(0, m.format === "html" ? 2e4 : 1e4),
       issues: Array.isArray(m.issues) ? m.issues.slice(0, 20) : []
     }));
     d.forget("mail:recent");
