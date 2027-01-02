@@ -3,9 +3,9 @@
     "extension@tornoverseer.com": {
       "updates": [
         {
-          "version": "0.5.0",
-          "update_link": "https://raw.githubusercontent.com/OverSeerFulgrim/TornOverseerScripts/main/extension/torn-overseer-0.5.0.xpi",
-          "update_hash": "sha256:42dce137de3786911e9f8c58a75e6c7297e28135bca5bce509b3c5da761ea921"
+          "version": "0.5.1",
+          "update_link": "https://raw.githubusercontent.com/OverSeerFulgrim/TornOverseerScripts/main/extension/torn-overseer-0.5.1.xpi",
+          "update_hash": "sha256:a2358e3099ea646089afe65a430a481dd71e2a800dbdb03db7d9d7e3896ca917"
         }
       ]
     }
