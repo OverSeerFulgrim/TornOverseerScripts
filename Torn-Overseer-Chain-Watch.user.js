@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Torn Overseer Chain Watch
 // @namespace    torn-overseer
-// @version      0.38.0
-// @description  Watcher-focused chain HUD, docked as an Overseer bar in Torn's sidebar (pop it out for the full panel): zero-lag live drop timer + hits from Torn, opt-in drop/shift alarms (sound/vibrate/flash), active + your-slot highlight, shift signup, and the War Room (reserve targets, claims, war rules) during a war. Read-only — never attacks for you.
+// @version      0.39.0
+// @description  Watcher-focused chain HUD, docked as an Overseer bar in Torn's sidebar (pop it out for the full panel): zero-lag live drop timer + hits from Torn, opt-in drop/shift alarms (sound/vibrate/flash), active + your-slot highlight, shift signup, and the War Room (reserve targets, claims, war rules) during a war. Leadership also gets the Command bar on the faction page and message templates on the Compose page. Read-only — never attacks for you.
 // @author       OverSeerFulgrim, BreadHerring
 // @license      MIT
 // @icon         https://tornoverseer.com/favicon-32.png
@@ -43,7 +43,7 @@
   const VERSION =
     (typeof GM_info === "object" && GM_info && GM_info.script && typeof GM_info.script.version === "string"
       ? GM_info.script.version
-      : "") || "0.38.0";
+      : "") || "0.39.0";
   const UPDATE_URL = "https://raw.githubusercontent.com/OverSeerFulgrim/TornOverseerScripts/main/Torn-Overseer-Chain-Watch.user.js";
   // The Overseer web app host — used for the "open the site to publish" deep-link and the
   // manual paste-a-link placeholder in Settings. (The script no longer runs on the site;
@@ -175,6 +175,11 @@
     warView: "tocw_war_view",
     warSeenRoom: "tocw_war_seen_room",
     ffKey: "tocw_ff_key",
+    // v0.39.0 (WO-259) Command bar + Compose tools: the on/off choice, whether the site last
+    // said this key's owner has Leadership access, and the answers kept between Torn pages.
+    leaderTools: "tocw_leader_tools",
+    leaderAccess: "tocw_leader_access",
+    leaderCache: "tocw_leader_cache",
   };
 
   // Secrets must live in the userscript manager's per-script GM storage ONLY — never
@@ -182,7 +187,9 @@
   // storage is unavailable we refuse to persist them rather than leak to the page.
   // The signup token is a capability (posted in faction chat, but still) and the claim
   // secret proves ownership of a slot, so both are GM-only too.
-  const SECRET_KEYS = new Set([STORE.tornKey, STORE.sessionToken, STORE.signupToken, STORE.claimSecret, STORE.ffKey]);
+  const SECRET_KEYS = new Set([STORE.tornKey, STORE.sessionToken, STORE.signupToken, STORE.claimSecret, STORE.ffKey,
+    // Not a key, but it holds members' flags and leadership's mails: never page-readable.
+    STORE.leaderCache]);
 
   function hasGmStorage() {
     return typeof GM_getValue === "function" && typeof GM_setValue === "function";
@@ -7045,6 +7052,11 @@
         <label class="tocw-check"><input type="checkbox" id="tocw-set-celebrate" ${state.celebrate ? "checked" : ""} /> Celebrate bonus milestones</label>
         <button id="tocw-alarm-test" class="small" style="margin-top:6px;">Test alarm</button>
       </div>
+      ${leaderSettingVisible() ? `
+      <div style="margin-top:10px;padding:10px;border:1px solid #333;border-radius:8px;">
+        <label class="tocw-check"><input type="checkbox" id="tocw-set-leader" ${readBool(STORE.leaderTools, true) ? "checked" : ""} ${leaderExtensionHere() ? "disabled" : ""} /> Command bar and Compose tools on Torn's pages</label>
+        ${leaderExtensionHere() ? `<div class="tocw-muted">The Overseer browser extension shows these for you.</div>` : ""}
+      </div>` : ""}
       <div style="margin-top:10px;padding:10px;border:1px solid #333;border-radius:8px;">
         ${state.factionConfig && (state.factionConfig.chain_goal || state.factionConfig.drop_thresholds)
           ? `<div class="tocw-muted" style="margin-bottom:8px;">Your faction has set watcher defaults (thresholds / goal). Leave a field blank to use them.</div>`
@@ -7134,6 +7146,7 @@
       state.alarmVoice = checked("tocw-set-alarm-voice");
       state.autoFocus = checked("tocw-set-autofocus");
       state.celebrate = checked("tocw-set-celebrate");
+      if (document.getElementById("tocw-set-leader")) gmSet(STORE.leaderTools, checked("tocw-set-leader"));
       gmSet(STORE.alarmSound, state.alarmSound);
       gmSet(STORE.alarmVibrate, state.alarmVibrate);
       gmSet(STORE.alarmFlash, state.alarmFlash);
@@ -7837,6 +7850,2857 @@
     });
   }
 
+  // ---- v0.39.0 (WO-259): Command bar and Compose tools (leadership only) ---------------
+  // The browser extension's own code, built in below; this hands it the script's network
+  // calls and private storage. It steps aside where the extension is installed.
+
+  // >>> Overseer pages: built from torn-overseer-v2 clients/extension (npm run build:script). Do not edit by hand.
+var OverseerPages = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // src/script/pages.ts
+  var pages_exports = {};
+  __export(pages_exports, {
+    extensionHere: () => extensionHere,
+    pageCache: () => pageCache,
+    start: () => start
+  });
+
+  // ../../web/src/features/faction/templates/messageTemplatesModel.ts
+  var TEMPLATE_SUBJECT_MAX = 50;
+  var TEMPLATE_BODY_MAX = 4e3;
+  var OWN_GROUP = "Your templates";
+  var builtIn = (id, group, name, when, subject, shortSubject, body) => ({ id, group, name, when, subject, shortSubject, body, own: false, edited: false });
+  var BUILT_IN_TEMPLATES = [
+    builtIn(
+      "checkin",
+      "Warnings",
+      "Friendly check-in",
+      "First message about a flag",
+      "Checking in from {faction}",
+      "Checking in",
+      "Hey {name}, it’s {sender} from {faction}. We noticed you’ve been a bit quiet lately:\n{flags}\n\nNo trouble — just making sure everything’s OK. If something’s going on or you need a hand with anything, message me or any officer. Hope to see you around!\n\n— {sender}"
+    ),
+    builtIn(
+      "formal",
+      "Warnings",
+      "Formal warning",
+      "After a check-in",
+      "{faction}: activity reminder",
+      "Activity reminder",
+      "Hi {name}, this is a reminder about what {faction} expects from every member:\n{rules}\n\nRight now you’re short on:\n{flags}\n\nPlease get back on track over the next few days. If you need help or something is stopping you, reach out to me or any officer — we’re happy to help.\n\n— {sender}"
+    ),
+    builtIn(
+      "final",
+      "Warnings",
+      "Final warning",
+      "After a formal warning",
+      "{faction}: final activity warning",
+      "Final activity warning",
+      "Hi {name}, we’ve reached out before about meeting {faction}’s requirements:\n{rules}\n\nYou’re still short on:\n{flags}\n\nIf this doesn’t improve, we may have to remove you from the faction. If something is going on, please message me or any officer as soon as you can — we’d much rather help than lose you.\n\n— {sender}"
+    ),
+    builtIn(
+      "welcome",
+      "New members",
+      "Recruit welcome",
+      "When someone joins",
+      "Welcome to {faction}!",
+      "Welcome!",
+      "Hey {name}, welcome to {faction}!\n\nWhile you are a Recruit, do each of these:\n{recruit steps}\n\nYour progress is tracked on the faction dashboard under Overview → Onboarding. Any questions, ask an officer — good hunting!"
+    ),
+    builtIn(
+      "congrats",
+      "New members",
+      "Promotion congrats",
+      "When they are ready to promote",
+      "Congrats on your promotion",
+      "Congrats on your promotion",
+      "Congrats {name}, you have earned your promotion in {faction}!"
+    ),
+    builtIn(
+      "signin",
+      "Required Integrations",
+      "Sign in to Overseer",
+      "When Overseer is not set up yet",
+      "Sign in to Overseer",
+      "Sign in to Overseer",
+      "Our faction is on Overseer. It shows where you stand this week, War Room targets, your OC and chain sign-ups. Sign in with a Limited key (never a Full key) at https://tornoverseer.com. Takes about a minute."
+    )
+  ];
+  var BUILT_IN_BY_ID = new Map(BUILT_IN_TEMPLATES.map((t) => [t.id, t]));
+  function isOwnTemplateId(id) {
+    return typeof id === "string" && /^own_[a-z0-9]{6,32}$/.test(id);
+  }
+  function mergeTemplates(saved) {
+    const byId = new Map(saved.map((s) => [s.id, s]));
+    const out = BUILT_IN_TEMPLATES.map((t) => {
+      const s = byId.get(t.id);
+      if (!s) return t;
+      return { ...t, subject: s.subject, body: s.body, edited: s.subject !== t.subject || s.body !== t.body };
+    });
+    const own = saved.filter((s) => isOwnTemplateId(s.id)).map((s) => ({
+      id: s.id,
+      name: s.name?.trim() || "Your template",
+      group: OWN_GROUP,
+      when: "Your own template",
+      subject: s.subject,
+      body: s.body,
+      shortSubject: null,
+      own: true,
+      edited: false
+    }));
+    own.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id));
+    return [...out, ...own];
+  }
+  var bullets = (lines) => lines.map((l) => `• ${l}`).join("\n");
+  function fillList(text, code, lines) {
+    if (!text.includes(code)) return text;
+    if (lines.length > 0) return text.split(code).join(bullets(lines));
+    const paragraphs = text.split("\n\n");
+    const out = [];
+    paragraphs.forEach((p, i) => {
+      if (!p.includes(code)) {
+        out.push(p);
+        return;
+      }
+      const rows = p.split("\n");
+      const kept = rows.filter((r) => r.trim() !== code).map((r) => r.split(code).join("").trimEnd());
+      const last = kept.length - 1;
+      if (last < 0) return;
+      if (kept[last].endsWith(":")) {
+        if (i > 0 && kept.length === 1) return;
+        kept[last] = `${kept[last].slice(0, -1)}.`;
+      }
+      out.push(kept.join("\n"));
+    });
+    return out.join("\n\n");
+  }
+  function fillTemplate(template, ctx) {
+    const faction = ctx.factionName?.trim() || null;
+    const us = faction ?? "the faction";
+    let body = template.body;
+    if (!ctx.senderName) {
+      body = body.split("\n").filter((l) => l.trim() !== "— {sender}").join("\n").replace(/it’s \{sender\} from /g, "this is ").trimEnd();
+    }
+    body = fillList(body, "{flags}", ctx.flags);
+    body = fillList(body, "{rules}", ctx.rules);
+    body = fillList(body, "{recruit steps}", ctx.recruitSteps);
+    const words = (text) => text.split("{faction}").join(us).split("{sender}").join(ctx.senderName ?? us).split("{name}").join(ctx.memberName);
+    body = words(body).slice(0, TEMPLATE_BODY_MAX);
+    let subject = words(template.subject).trim();
+    const noName = !faction && template.subject.includes("{faction}");
+    if (template.shortSubject && (noName || subject.length > TEMPLATE_SUBJECT_MAX)) subject = template.shortSubject;
+    return { subject: subject.slice(0, TEMPLATE_SUBJECT_MAX).trim(), body };
+  }
+
+  // src/model/read.ts
+  function obj(value) {
+    return value != null && typeof value === "object" && !Array.isArray(value) ? value : {};
+  }
+  function num(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+  function str(value) {
+    return typeof value === "string" && value.trim() !== "" ? value : null;
+  }
+
+  // src/model/compose.ts
+  var onComposePage = (pathname, hash) => pathname === "/messages.php" && /[#/&?]p=compose\b/.test(hash);
+  var recipientText = (p) => `${p.name} [${p.id}]`;
+  function recipientOf(value, roster) {
+    const text = value.trim();
+    const m = /^(.*?)\s*\[(\d+)\]$/.exec(text);
+    if (m) {
+      const id = Number(m[2]);
+      return { id, name: m[1].trim() || roster.find((p) => p.id === id)?.name || `ID ${id}` };
+    }
+    return text ? roster.find((p) => p.name.toLowerCase() === text.toLowerCase()) ?? null : null;
+  }
+  var WRITE_MARK = "ovs=write";
+  var writeUrl = (id) => `https://www.torn.com/messages.php#/p=compose&XID=${id}&${WRITE_MARK}`;
+  function writeTarget(hash) {
+    if (!hash.includes(WRITE_MARK)) return null;
+    const id = Number(/[&?]XID=(\d+)/.exec(hash)?.[1]);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }
+  function parseTemplates(raw) {
+    const o = obj(raw);
+    const saved = (Array.isArray(o.templates) ? o.templates : []).map(obj).map((t) => ({ id: str(t.id) ?? "", name: str(t.name), subject: str(t.subject) ?? "", body: str(t.body) ?? "" })).filter((t) => t.id && t.subject && t.body);
+    const fill = obj(o.fill);
+    const lines = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    return {
+      templates: mergeTemplates(saved),
+      fill: { faction: str(fill.faction), sender: str(fill.sender), rules: lines(fill.rules), recruitSteps: lines(fill.recruit_steps) }
+    };
+  }
+  function writeMail(set, id, to, issues) {
+    const template = set.templates.find((t) => t.id === id);
+    if (!template) return null;
+    return fillTemplate(template, {
+      memberName: to?.name ?? "[name]",
+      factionName: set.fill.faction,
+      senderName: set.fill.sender,
+      flags: issues,
+      rules: set.fill.rules,
+      recruitSteps: set.fill.recruitSteps
+    });
+  }
+  var OLD_FLAGS_MS = 24 * 36e5;
+  function oldFlagsAge(set, id, to, v, nowMs) {
+    const t = set.templates.find((x) => x.id === id);
+    if (!t || !to || !v || !`${t.subject} ${t.body}`.includes("{flags}")) return null;
+    if (!v.issues[to.id]?.length || !v.storedFlags.includes(to.id)) return null;
+    const at = v.flagsAsOf ? Date.parse(v.flagsAsOf) : Number.NaN;
+    const age = nowMs - at;
+    return Number.isFinite(age) && age > OLD_FLAGS_MS ? age : null;
+  }
+  function parseMails(raw) {
+    const out = {};
+    const rows = obj(raw).mails;
+    for (const m of (Array.isArray(rows) ? rows : []).map(obj)) {
+      const id = num(m.member_id);
+      const at = str(m.sent_at);
+      const body = str(m.body);
+      if (id == null || !at || !body) continue;
+      (out[id] ??= []).push({ by: str(m.created_by_name) ?? "leadership", at, subject: str(m.subject) ?? "No subject", body, template: str(m.template_name) });
+    }
+    for (const mails of Object.values(out)) mails.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    return out;
+  }
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function mailStamp(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()} · ${iso8(d)} TCT`;
+  }
+  var iso8 = (d) => d.toISOString().slice(11, 16);
+  function sendOutcome(s) {
+    const text = s.notice.toLowerCase();
+    if (/\b(not|n't|unable|cannot|error|failed|invalid|must|please)\b|n't/.test(text)) return "failed";
+    if (/\b(has been|was|been|successfully|message) sent\b|\bsent (to|successfully)\b/.test(text)) return "sent";
+    if (s.movedOn) return "failed";
+    return s.formGone || s.emptied ? "sent" : "waiting";
+  }
+
+  // src/ui/dom.ts
+  function h(tag, attrs = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === void 0 || v === false) continue;
+      if (typeof v === "function") {
+        el.addEventListener(k.replace(/^on/, "").toLowerCase(), (e) => {
+          if (e.isTrusted) v(e);
+        });
+      } else if (v === true) el.setAttribute(k, "");
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      if (c === null || c === void 0 || c === false) continue;
+      el.append(typeof c === "string" || typeof c === "number" ? document.createTextNode(String(c)) : c);
+    }
+    return el;
+  }
+  function logoIcon(size = 18) {
+    return svgIcon(size, "none", [
+      ["path", { d: "M12 23C6.500 17.500 3.500 13.700 3.500 9.500a8.500 8.500 0 0 1 17 0c0 4.200-3 8-8.500 13.500z", fill: "#ff1f2d" }],
+      ["circle", { cx: "12", cy: "9.500", r: "5.600", fill: "#fff", stroke: "#0b0b0d", "stroke-width": "1.500" }],
+      ["circle", { cx: "12", cy: "9.500", r: "2.600", fill: "#0b0b0d" }],
+      ["circle", { cx: "13", cy: "8.500", r: "0.800", fill: "#fff" }]
+    ]);
+  }
+  function mailIcon(size = 16) {
+    return svgIcon(size, "currentColor", [["path", { d: "M3 5h18v14H3zM3 7l9 6 9-6", "stroke-linejoin": "round" }]]);
+  }
+  function svgIcon(size, stroke, parts) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    for (const [k, v] of Object.entries({ width: String(size), height: String(size), viewBox: "0 0 24 24", fill: "none", stroke, "stroke-width": "2", "stroke-linecap": "round", "aria-hidden": "true" })) {
+      svg.setAttribute(k, v);
+    }
+    for (const [tag, attrs] of parts) {
+      const el = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      svg.append(el);
+    }
+    return svg;
+  }
+
+  // src/model/format.ts
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    if (s < 60) return "<1m";
+    const d = Math.floor(s / 86400);
+    const h2 = Math.floor(s % 86400 / 3600);
+    const m = Math.floor(s % 3600 / 60);
+    if (d > 0) return h2 > 0 ? `${d}d ${h2}h` : `${d}d`;
+    if (h2 > 0) return m > 0 ? `${h2}h ${m}m` : `${h2}h`;
+    return `${m}m`;
+  }
+  function formatNumber(n) {
+    return Math.round(n).toLocaleString("en-US");
+  }
+
+  // src/model/bank.ts
+  function parseBankQueue(raw) {
+    const o = obj(raw);
+    const list2 = Array.isArray(o.requests) ? o.requests : [];
+    return {
+      banker: o.banker === true,
+      canView: o.canView === true,
+      linked: o.linked === true,
+      requests: list2.map((r) => {
+        const q = obj(r);
+        const id = num(q.id);
+        if (id == null) return null;
+        const give = str(q.give_url);
+        return {
+          id,
+          playerId: num(q.player_id) ?? 0,
+          playerName: str(q.player_name) ?? "member",
+          owed: num(q.owed) ?? num(q.amount) ?? 0,
+          status: str(q.status) ?? "open",
+          claimedBy: str(q.claimed_by_name),
+          claimedByMe: q.claimed_by_me === true,
+          mustBeOnline: q.must_be_online === true,
+          online: typeof q.online === "boolean" ? q.online : null,
+          balanceAtRequest: num(q.balance_at_request),
+          // Only Torn's own give page, never anything else a reply might carry.
+          giveUrl: give && give.startsWith("https://www.torn.com/factions.php?") ? give : null,
+          memo: str(q.note)
+        };
+      }).filter((r) => r != null)
+    };
+  }
+  function shortMoney(n) {
+    const a = Math.abs(n);
+    const sign = n < 0 ? "−" : "";
+    if (a >= 1e9) return `${sign}$${trim(a / 1e9)}b`;
+    if (a >= 1e6) return `${sign}$${trim(a / 1e6)}m`;
+    if (a >= 1e3) return `${sign}$${trim(a / 1e3)}k`;
+    return `${sign}$${Math.round(a)}`;
+  }
+  function trim(x) {
+    return x >= 100 ? x.toFixed(1).replace(/\.0$/, "") : x >= 10 ? x.toFixed(1).replace(/\.0$/, "") : x.toFixed(2).replace(/\.?0+$/, "");
+  }
+
+  // src/content/host.ts
+  var current = null;
+  function setHost(h2) {
+    current = h2;
+  }
+  function host() {
+    if (!current) throw new Error("Overseer's page tools were not started.");
+    return current;
+  }
+
+  // src/content/page.ts
+  var SITE = "https://tornoverseer.com";
+  function ask(m) {
+    return host().send(m).catch((e) => ({
+      ok: false,
+      error: e instanceof Error ? e.message : String(e)
+    }));
+  }
+  function newTab(url, text, cls = "ovs-link") {
+    return h("a", { href: url, target: "_blank", rel: "noopener", class: cls }, text);
+  }
+  var textOf = (el) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
+  var isFactionPage = () => location.pathname === "/factions.php";
+  var onOwnFactionPage = () => isFactionPage() && /step=your/.test(location.search);
+
+  // src/content/lines.ts
+  var FIRST = 10;
+  function lineRow(row, o, side) {
+    return h(
+      "div",
+      { class: "ovs-hrow" },
+      h("b", {}, row.name),
+      ...row.id == null ? [] : o.beside(row, side),
+      h("span", { class: "ovs-hinfo" }, row.info)
+    );
+  }
+  function lineEl(line, o, side) {
+    const isOpen2 = o.open === line.key;
+    const canOpen = line.rows.length > 0;
+    const shown = o.all.has(line.key) ? line.rows : line.rows.slice(0, FIRST);
+    const body = [];
+    let group;
+    for (const r of shown) {
+      if (r.group && r.group !== group) body.push(h("div", { class: "ovs-hgroup" }, r.group));
+      group = r.group;
+      body.push(lineRow(r, o, side));
+    }
+    return h(
+      "div",
+      { class: "ovs-hline" },
+      h(
+        "button",
+        {
+          class: `ovs-hhead${isOpen2 ? " on" : ""}`,
+          type: "button",
+          disabled: !canOpen,
+          "aria-expanded": canOpen ? String(isOpen2) : void 0,
+          onClick: () => o.setOpen(isOpen2 ? null : line.key)
+        },
+        h("b", { class: `ovs-hcount ovs-t-${line.tone}` }, String(line.count)),
+        h("span", { class: "ovs-htext" }, h("b", {}, line.title), h("span", {}, line.detail)),
+        canOpen ? h("span", { class: "ovs-caret", "aria-hidden": "true" }, isOpen2 ? "▴" : "▾") : null
+      ),
+      isOpen2 ? h(
+        "div",
+        { class: "ovs-hbody" },
+        ...body,
+        line.rows.length > shown.length ? h("button", { class: "ovs-hmore", type: "button", onClick: () => {
+          o.all.add(line.key);
+          o.redraw();
+        } }, `Show all ${line.rows.length}`) : null
+      ) : null
+    );
+  }
+  function column(title, lines, quiet, note, o, side) {
+    return h(
+      "div",
+      { class: "ovs-hcol" },
+      h("h2", { class: "ovs-cap" }, title),
+      h("div", { class: "ovs-hbox" }, ...lines.map((l) => lineEl(l, o, side)), lines.length === 0 ? h("p", { class: "ovs-ok ovs-hquiet" }, quiet) : null),
+      note ? h("div", { class: "ovs-muted ovs-small ovs-hnote" }, note) : null
+    );
+  }
+  function highlightColumns(v, o, nowMs) {
+    const at = v.flagsAsOf ? Date.parse(v.flagsAsOf) : Number.NaN;
+    const age = Number.isFinite(at) ? nowMs - at : null;
+    const foot = [];
+    if (age != null && age > 6 * 36e5) foot.push(`Rule flags are from ${formatDuration(age / 1e3)} ago. They refresh when a Leader or Co-leader opens Command on Overseer.`);
+    if (v.missing.length > 0) foot.push(`Couldn't read: ${v.missing.join(", ")}. Those lines may be missing.`);
+    return [
+      h(
+        "div",
+        { class: "ovs-hcols" },
+        column("Members", v.members, "✓ Nobody needs anything right now.", v.note, o, "left"),
+        column("Faction", v.faction, "✓ Nothing waiting.", "", o, "right")
+      ),
+      ...foot.map((t) => h("p", { class: "ovs-muted ovs-small" }, t))
+    ];
+  }
+  function highlightStrip(v, compose, onRefresh) {
+    return h(
+      "div",
+      { class: "ovs-hstrip" },
+      h("b", {}, "Faction Highlights"),
+      v?.online ? h("span", { class: "ovs-muted" }, "Online ", h("b", {}, `${v.online.online} / ${v.online.total}`)) : null,
+      h("span", { class: "ovs-spacer" }),
+      compose ? h("a", { class: "ovs-btn ovs-icon", href: "https://www.torn.com/messages.php#/p=compose", title: "Compose mail", "aria-label": "Compose mail" }, mailIcon(16)) : null,
+      newTab(`${SITE}/faction/command`, "Open on Overseer ↗"),
+      h("button", { class: "ovs-btn", type: "button", onClick: onRefresh }, "Refresh")
+    );
+  }
+
+  // src/content/tornStyle.ts
+  var TORN_CSS = `
+[data-ovs-hidden] { display: none !important; }
+.ovs { --o-bg:#141417; --o-tile:#1b1b20; --o-line:#2b2b33; --o-text:#ececef; --o-muted:#9d9da6;
+  --o-accent:#e23b3b; --o-ok:#7fd65a; --o-warn:#f0b54a; --o-bad:#ff6b6b; --o-info:#7aa7ff;
+  font: 12px/1.4 Arial, Helvetica, sans-serif; color: var(--o-text); box-sizing: border-box; text-align: left; }
+.ovs [hidden] { display: none; }
+.ovs *, .ovs *::before, .ovs *::after { box-sizing: border-box; }
+.ovs .ovs-muted { color: var(--o-muted); }
+.ovs .ovs-ok { color: var(--o-ok); }
+.ovs .ovs-warn { color: var(--o-warn); }
+.ovs .ovs-bad { color: var(--o-bad); }
+.ovs .ovs-small { font-size: 11px; }
+.ovs p { margin: 4px 0; }
+.ovs .ovs-spacer { flex: 1; }
+.ovs a.ovs-link { color: var(--o-info); text-decoration: none; }
+.ovs a.ovs-link:hover { text-decoration: underline; }
+.ovs .ovs-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 10px;
+  border: 1px solid var(--o-line); border-radius: 5px; background: var(--o-tile); color: var(--o-text); font: inherit; font-weight: bold;
+  cursor: pointer; text-decoration: none; white-space: nowrap; }
+.ovs .ovs-btn:hover { border-color: #45454f; }
+.ovs .ovs-btn[disabled] { opacity: .55; cursor: default; }
+.ovs .ovs-btn.ovs-primary { background: var(--o-accent); border-color: var(--o-accent); color: #fff; }
+.ovs .ovs-cap { white-space: nowrap; font-size: 10px; font-weight: bold; letter-spacing: .06em; text-transform: uppercase; color: var(--o-muted); }
+
+/* sidebar block */
+.ovs-side { margin: 0 0 6px; background: var(--o-bg); border: 1px solid var(--o-line); border-radius: 5px; overflow: hidden; }
+.ovs-side .ovs-side-head { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 8px;
+  cursor: pointer; background: linear-gradient(#26262c, #1c1c21); color: var(--o-text); font: bold 12px Arial, Helvetica, sans-serif; }
+.ovs-side .ovs-side-title { flex: 0 0 auto; }
+.ovs-side .ovs-side-sum { flex: 1; text-align: right; color: var(--o-warn); font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ovs-side .ovs-caret { color: var(--o-muted); }
+.ovs-side .ovs-side-body { padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 5px; }
+.ovs .ovs-kv { display: flex; justify-content: space-between; gap: 6px; }
+.ovs .ovs-kv span { color: var(--o-muted); }
+.ovs .ovs-box { display: flex; flex-direction: column; gap: 5px; padding: 7px; border: 1px solid var(--o-line); border-radius: 5px; background: var(--o-tile); }
+.ovs .ovs-box-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.ovs .ovs-big { font-size: 16px; font-weight: bold; }
+.ovs .ovs-input { width: 100%; height: 26px; padding: 0 7px; border: 1px solid var(--o-line); border-radius: 4px; background: #0d0d10; color: var(--o-text); font: inherit; }
+.ovs .ovs-memo-input { height: auto; min-height: 40px; padding: 4px 7px; resize: vertical; box-sizing: border-box; }
+.ovs .ovs-memo { color: var(--o-text); overflow-wrap: anywhere; }
+.ovs .ovs-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+.ovs .ovs-chip { flex: 1 1 auto; height: 22px; padding: 0 4px; border: 1px solid var(--o-line); border-radius: 4px; background: #0d0d10; color: var(--o-text); font: inherit; cursor: pointer; }
+.ovs .ovs-chip:hover { border-color: #45454f; }
+.ovs .ovs-check { display: flex; align-items: center; gap: 5px; color: var(--o-muted); cursor: pointer; }
+.ovs .ovs-check input { margin: 0; accent-color: var(--o-accent); }
+.ovs .ovs-qrow { display: flex; flex-direction: column; gap: 3px; padding-top: 5px; border-top: 1px solid var(--o-line); }
+.ovs .ovs-row-actions { display: flex; gap: 4px; }
+.ovs .ovs-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding-top: 2px; }
+
+/* role weights on Torn's crime cards */
+.ovs-w { display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 3px; background: #2a2a31; color: #c9c9d1;
+  font: bold 10px/15px Arial, Helvetica, sans-serif; vertical-align: middle; white-space: nowrap; }
+.ovs-w.ovs-w-top { background: #3a2a10; color: #f0b54a; }
+
+/* leaders' strip above the crime tabs */
+.ovs-strip { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; border: 1px solid var(--o-line); border-left: 3px solid var(--o-accent);
+  border-radius: 5px; background: var(--o-bg); }
+
+/* our tab beside Torn's crime tabs */
+.ovs-tab { position: relative; display: inline-flex !important; align-items: center; gap: 4px; }
+.ovs-tab svg { flex: 0 0 auto; }
+.ovs-tab.ovs-tab-on { box-shadow: inset 0 -2px 0 #e23b3b; font-weight: bold; }
+
+/* bars: under Torn's faction tabs, and on the Compose page */
+.ovs-fbars { display: flex; flex-direction: column; margin: 0; }
+.ovs-under { margin-top: 14px; }
+.ovs-ftabbar { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 12px;
+  background: #3a3a3a; border-top: 1px solid #555; border-bottom: 2px solid transparent; color: #fff; font: bold 13px Arial, Helvetica, sans-serif; cursor: pointer; }
+.ovs-ftabbar:hover { background: #484848; }
+.ovs-ftabbar.ovs-ftab-on { background: #555; border-bottom-color: #e23b3b; }
+.ovs-ftabbar:focus-visible, .ovs-ftabbar button:focus-visible, .ovs button:focus-visible, .ovs a:focus-visible { outline: 2px solid #7aa7ff; outline-offset: -2px; }
+.ovs-ftabbar b { text-transform: uppercase; }
+.ovs .ovs-ftabbar .ovs-muted, .ovs .ovs-ftabbar .ovs-caret { color: #d0d0d6; font-weight: normal; }
+.ovs-split { cursor: default; }
+.ovs-split-main { all: unset; flex: 1; display: flex; align-items: center; gap: 8px; height: 100%; cursor: pointer; }
+.ovs-split-caret { all: unset; padding: 0 4px; cursor: pointer; color: #d0d0d6; }
+.ovs .ovs-split a.ovs-link { font-weight: normal; color: #b9d1ff; }
+.ovs-drop { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; background: var(--o-bg); border: 1px solid var(--o-line); border-top: 0; font-size: 13px; }
+
+/* Faction Highlights */
+.ovs .ovs-hstrip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.ovs .ovs-icon { width: 30px; padding: 0; }
+.ovs .ovs-hcols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+@media (max-width: 780px) { .ovs .ovs-hcols { grid-template-columns: minmax(0, 1fr); } }
+.ovs .ovs-hcol h2 { margin: 0 0 5px; font-size: 11px; }
+.ovs .ovs-hbox { border: 1px solid var(--o-line); border-radius: 6px; background: var(--o-tile); }
+.ovs .ovs-hquiet { padding: 8px 10px; margin: 0; }
+.ovs .ovs-hnote { margin-top: 5px; }
+.ovs .ovs-hline + .ovs-hline { border-top: 1px solid var(--o-line); }
+.ovs .ovs-hhead { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; padding: 7px 10px; cursor: pointer; }
+.ovs .ovs-hhead[disabled] { cursor: default; }
+.ovs .ovs-hhead:hover:not([disabled]), .ovs .ovs-hhead.on { background: #26262d; }
+.ovs .ovs-hcount { width: 30px; flex: none; text-align: right; font-size: 19px; }
+.ovs .ovs-t-red { color: var(--o-bad); } .ovs .ovs-t-amber { color: var(--o-warn); } .ovs .ovs-t-blue { color: #6fa4ff; }
+.ovs .ovs-t-green { color: var(--o-ok); } .ovs .ovs-t-muted { color: var(--o-muted); }
+.ovs .ovs-htext { flex: 1; min-width: 0; }
+.ovs .ovs-htext b, .ovs .ovs-htext span { display: block; }
+.ovs .ovs-htext span { font-size: 12px; color: #b0b0b9; }
+.ovs .ovs-hbody { padding: 4px 10px 8px 52px; background: var(--o-bg); }
+.ovs .ovs-hgroup { margin-top: 6px; font-size: 11px; font-weight: bold; color: #b0b0b9; }
+.ovs .ovs-hrow { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 12px; }
+.ovs .ovs-hinfo { flex: 1; min-width: 0; text-align: right; color: #b0b0b9; overflow-wrap: anywhere; }
+.ovs .ovs-hmore { all: unset; padding: 4px 6px; cursor: pointer; color: var(--o-info); }
+.ovs .ovs-hmore:hover { text-decoration: underline; }
+.ovs .ovs-btn.ovs-picked, .ovs .ovs-btn.ovs-mailed { border-color: #3f6b2e; background: #182014; }
+.ovs .ovs-btn.ovs-mailed { color: var(--o-ok); }
+.ovs .ovs-popwrap { position: relative; flex: none; }
+.ovs .ovs-pop { position: absolute; top: 100%; z-index: 100000; width: 340px; max-width: 80vw; padding-top: 4px; }
+.ovs .ovs-pop[hidden] { display: none; }
+.ovs .ovs-pop-left { left: 0; } .ovs .ovs-pop-right { right: 0; }
+.ovs .ovs-pop-box { max-height: 300px; overflow-y: auto; border: 1px solid #4a4a55; border-radius: 6px; background: #202027; box-shadow: 0 8px 24px rgba(0,0,0,.55); }
+.ovs .ovs-pop-mail { padding: 10px 12px; }
+.ovs .ovs-pop-mail + .ovs-pop-mail { border-top: 1px solid #3b3b45; }
+.ovs .ovs-pop-subject { display: block; margin: 6px 0 4px; font-size: 13px; }
+.ovs .ovs-pop-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.ovs .ovs-tpl { display: flex; align-items: center; gap: 12px; padding: 6px 10px; }
+.ovs .ovs-tpl + .ovs-tpl { border-top: 1px solid var(--o-line); }
+
+/* War Room */
+.ovs .ovs-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ovs .ovs-mine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 10px; border: 1px solid #3f6b2e; border-radius: 6px; background: #182014; }
+.ovs .ovs-score { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 4px; }
+.ovs .ovs-side-score { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ovs .ovs-side-score b { font-size: 22px; }
+.ovs .ovs-right { text-align: right; align-items: flex-end; }
+.ovs .ovs-vs { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; font-size: 14px; }
+.ovs .ovs-meter { display: flex; flex-direction: column; gap: 4px; }
+.ovs .ovs-bar { height: 6px; border-radius: 3px; background: #26262c; overflow: hidden; }
+.ovs .ovs-bar > div { height: 100%; background: var(--o-ok); border-radius: 3px; }
+.ovs .ovs-two { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ovs .ovs-statrow { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.ovs .ovs-list { display: flex; flex-direction: column; border: 1px solid var(--o-line); border-radius: 6px; background: var(--o-tile); padding: 2px 8px; }
+.ovs .ovs-mrow { display: flex; align-items: center; gap: 6px; min-height: 28px; border-top: 1px solid var(--o-line); }
+.ovs .ovs-mrow:first-child { border-top: 0; }
+.ovs .ovs-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: #55555f; }
+.ovs .ovs-dot-online { background: var(--o-ok); }
+.ovs .ovs-dot-idle { background: var(--o-warn); }
+.ovs .ovs-seg-wrap { flex-wrap: wrap; }
+.ovs .ovs-seg button[disabled] { opacity: .6; cursor: default; }
+.ovs .ovs-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ovs .ovs-trow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--o-line); }
+.ovs .ovs-trow:first-child { border-top: 0; }
+.ovs .ovs-trow-mine { box-shadow: inset 3px 0 0 var(--o-ok); padding-left: 6px; }
+.ovs .ovs-trow-avoid { opacity: .6; }
+.ovs .ovs-tmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ovs .ovs-tname { display: flex; align-items: center; gap: 6px; }
+.ovs .ovs-claim { width: 150px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.ovs .ovs-select { height: 24px; border: 1px solid var(--o-line); border-radius: 5px; background: #0d0d10; color: var(--o-text); font: inherit; }
+.ovs .ovs-badge { padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: bold; }
+.ovs .ovs-badge-pri { background: #3a2a10; color: var(--o-warn); }
+.ovs .ovs-badge-avoid { background: #3a1414; color: var(--o-bad); }
+.ovs .ovs-note { color: #c9c9d1; font-style: italic; }
+.ovs .ovs-info { color: var(--o-info); }
+.ovs .ovs-dot-k-hospital { background: var(--o-bad); }
+.ovs .ovs-dot-k-travel { background: var(--o-info); }
+.ovs .ovs-dot-k-jail { background: #b07cff; }
+
+/* panels (OC Ledger, Command) */
+.ovs-panel { margin: 8px 0; padding: 10px 12px; background: var(--o-bg); border: 1px solid var(--o-line); border-radius: 6px; display: flex; flex-direction: column; gap: 8px; }
+.ovs .ovs-panel-head { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.ovs .ovs-tag { padding: 1px 6px; border-radius: 3px; background: #2a1414; color: #ff8d8d; font-size: 10px; font-weight: bold; }
+.ovs .ovs-seg { display: inline-flex; border: 1px solid var(--o-line); border-radius: 5px; overflow: hidden; }
+.ovs .ovs-seg button { height: 24px; padding: 0 10px; border: 0; background: transparent; color: var(--o-muted); font: inherit; cursor: pointer; }
+.ovs .ovs-seg button.on { background: #2a2a31; color: var(--o-text); font-weight: bold; }
+.ovs .ovs-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+.ovs .ovs-tile { display: flex; flex-direction: column; gap: 2px; padding: 8px; border: 1px solid var(--o-line); border-radius: 6px; background: var(--o-tile); }
+.ovs .ovs-tile b { font-size: 15px; }
+.ovs .ovs-table { width: 100%; border-collapse: collapse; }
+.ovs .ovs-table th { padding: 5px 6px; text-align: right; color: var(--o-muted); font-weight: normal; border-bottom: 1px solid var(--o-line); }
+.ovs .ovs-table td { padding: 6px; text-align: right; border-bottom: 1px solid var(--o-line); }
+.ovs .ovs-table th:first-child, .ovs .ovs-table td:first-child { text-align: left; }
+.ovs .ovs-table tr.ovs-click { cursor: pointer; }
+.ovs .ovs-table tr.ovs-click:hover td { background: #1b1b20; }
+.ovs .ovs-table tr.ovs-detail td { text-align: left; background: #101013; }
+.ovs .ovs-low { padding: 0 4px; border-radius: 3px; background: #3a2a10; color: var(--o-warn); font-size: 10px; font-weight: bold; }
+.ovs .ovs-crime { padding: 3px 0; }
+.ovs .ovs-alert { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid #5a4415; border-radius: 6px; background: #2a2010; color: #ffe1a7; }
+.ovs .ovs-sec { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
+.ovs a.ovs-attn { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--o-line);
+  border-radius: 6px; background: var(--o-tile); color: var(--o-text); text-decoration: none; }
+.ovs .ovs-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--o-line); border-radius: 6px; background: var(--o-tile); }
+`;
+
+  // src/content/seal.ts
+  var roots = /* @__PURE__ */ new WeakMap();
+  function sealedHost(name) {
+    const host2 = document.createElement("div");
+    host2.dataset.ovs = name;
+    host2.style.display = "block";
+    const root = host2.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = TORN_CSS;
+    root.append(style);
+    roots.set(host2, root);
+    return { host: host2, root };
+  }
+  function onTrusted(el, type, fn, capture = false) {
+    el.addEventListener(type, (e) => {
+      if (e.isTrusted) fn(e);
+    }, capture);
+  }
+
+  // src/content/bars.ts
+  var bars = [];
+  function addBar(b) {
+    bars.push(b);
+  }
+  var ui = {
+    host: null,
+    box: null,
+    root: null,
+    open: null,
+    state: null,
+    startedAt: Date.now(),
+    autoOpened: false
+  };
+  function findFactionTabs() {
+    for (const ul of document.querySelectorAll("ul")) {
+      if (ul.closest("[data-ovs]") || ul.closest("#sidebarroot, #sidebar")) continue;
+      const labels = [...ul.children].map((li) => textOf(li).toLowerCase());
+      if (labels.length < 4 || labels.length > 14) continue;
+      const has = (w) => labels.some((l) => l.startsWith(w));
+      if (has("crimes") && (has("armory") || has("armoury")) && (has("upgrades") || has("controls"))) return ul;
+    }
+    return null;
+  }
+  function mount() {
+    if (ui.host?.isConnected) return true;
+    const ul = findFactionTabs();
+    if (!ul && Date.now() - ui.startedAt < 12e3) return false;
+    const fallback = ul ? null : document.querySelector("#factions, .content-wrapper, #mainContainer");
+    if (!ul && !fallback) return false;
+    const { host: host2, root } = sealedHost("fbars");
+    ui.box = h("div", { class: "ovs ovs-fbars" });
+    root.append(ui.box);
+    ui.root = root;
+    if (ul) {
+      ul.after(host2);
+      for (const li of ul.children) onTrusted(li, "click", () => setOpen(null), true);
+    } else fallback.prepend(host2);
+    ui.host = host2;
+    return true;
+  }
+  var showing = () => {
+    const st = ui.state;
+    return st ? bars.filter((b) => b.on(st)) : [];
+  };
+  var drawn = "";
+  function ensureBars(state) {
+    ui.state = state;
+    if (!onOwnFactionPage()) return;
+    for (const b of bars) b.watch?.(state);
+    const on = showing();
+    const show = on.map((b) => b.key).join(",");
+    if (!show && !ui.host?.isConnected) return;
+    const fresh = !ui.host?.isConnected;
+    if (show && !mount()) return;
+    if (ui.open && !on.some((b) => b.key === ui.open)) setOpen(null);
+    if (fresh || show !== drawn) {
+      drawn = show;
+      draw();
+    }
+    const want = new URLSearchParams(location.search).get("ovs");
+    if (!ui.autoOpened && on.some((b) => b.key === want)) {
+      ui.autoOpened = true;
+      setOpen(want);
+    }
+  }
+  var isOpen = (key) => ui.open === key;
+  function setOpen(key) {
+    if (ui.open === key) return;
+    bars.find((b) => b.key === ui.open)?.closed?.();
+    ui.open = key;
+    draw();
+    bars.find((b) => b.key === key)?.opened();
+  }
+  function strip(b) {
+    const on = ui.open === b.key;
+    return h(
+      "button",
+      { class: `ovs-ftabbar${on ? " ovs-ftab-on" : ""}`, type: "button", "aria-expanded": String(on), onClick: () => setOpen(on ? null : b.key) },
+      logoIcon(16),
+      h("b", {}, b.label),
+      h("span", { class: "ovs-spacer" }),
+      h("span", { class: "ovs-muted" }, b.right()),
+      h("span", { class: "ovs-caret", "aria-hidden": "true" }, on ? "▴" : "▾")
+    );
+  }
+  function draw() {
+    if (!ui.box) return;
+    const kids = [];
+    for (const b of showing()) {
+      kids.push(strip(b));
+      if (ui.open === b.key) kids.push(h("div", { class: "ovs-drop" }, ...b.panel()));
+    }
+    ui.box.replaceChildren(...kids);
+  }
+  var command = {
+    view: null,
+    error: null,
+    open: null,
+    all: /* @__PURE__ */ new Set()
+  };
+  async function loadCommand(force) {
+    const res = await ask({ type: "highlights", force });
+    if (res.ok) command.view = res.view;
+    command.error = res.ok ? null : res.error ?? "Couldn't load Command.";
+    if (isOpen("command")) draw();
+  }
+  function commandPanel() {
+    const v = command.view;
+    return [
+      highlightStrip(v, true, () => void loadCommand(true)),
+      ...command.error ? [h("p", { class: "ovs-bad" }, command.error)] : [],
+      ...v ? highlightColumns(v, {
+        open: command.open,
+        setOpen: (key) => {
+          command.open = key;
+          draw();
+        },
+        all: command.all,
+        redraw: draw,
+        // Opens Compose with the name filled in; the mail is logged there once sent.
+        beside: (row) => [h("a", { class: "ovs-btn", href: writeUrl(row.id), "aria-label": `Write to ${row.name}` }, "Write")]
+      }, Date.now()) : command.error ? [] : [h("p", { class: "ovs-muted" }, "Loading…")]
+    ];
+  }
+  addBar({
+    key: "command",
+    label: "Command",
+    on: (s) => s.canLead && s.prefs.tornCommand,
+    right: () => "Overseer · leaders",
+    panel: commandPanel,
+    opened: () => void loadCommand(false)
+  });
+
+  // src/content/compose.ts
+  var HL_KEY = "ui.mailHighlightsOpen";
+  var TPL_KEY = "ui.mailTemplatesOpen";
+  var SEND_WAIT_MS = 2e4;
+  var ui2 = {
+    top: null,
+    topBox: null,
+    bottom: null,
+    bottomBox: null,
+    form: null,
+    hlOpen: true,
+    tplOpen: true,
+    line: null,
+    all: /* @__PURE__ */ new Set(),
+    view: null,
+    error: null,
+    templates: null,
+    tplError: null,
+    mails: {},
+    loaded: false,
+    /** Who Write was pressed for; the mail is logged only while the Name box still says so. */
+    target: null,
+    /** The template last put in the boxes, and exactly what it put there. */
+    used: null,
+    note: null
+  };
+  async function readComposePrefs() {
+    const got = await host().get([HL_KEY, TPL_KEY]);
+    ui2.hlOpen = got[HL_KEY] !== false;
+    ui2.tplOpen = got[TPL_KEY] !== false;
+  }
+  var nameBox = () => ui2.form?.querySelector('input[name="sendto"]') ?? null;
+  var subjectBox = () => ui2.form?.querySelector('input[name="subject"]') ?? null;
+  var editorBox = () => ui2.form?.querySelector('[contenteditable="true"]') ?? null;
+  var editorText = () => (editorBox()?.innerText ?? "").replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  var squash = (s) => s.replace(/\s+/g, "");
+  function fire(el, type) {
+    const View = el.ownerDocument.defaultView ?? window;
+    el.dispatchEvent(new View.Event(type, { bubbles: true }));
+  }
+  function setValue(input, value, events) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (setter) setter.call(input, value);
+    else input.value = value;
+    for (const e of events) fire(input, e);
+  }
+  function fillEditor(editor, text) {
+    editor.focus();
+    const lines = text.split("\n");
+    let ok;
+    try {
+      document.execCommand("selectAll", false);
+      document.execCommand("delete", false);
+      ok = true;
+      lines.forEach((line, i) => {
+        if (i > 0) ok = document.execCommand("insertParagraph", false) && ok;
+        if (line) ok = document.execCommand("insertText", false, line) && ok;
+      });
+    } catch {
+      ok = false;
+    }
+    if (!ok || squash(editor.textContent ?? "") !== squash(text)) {
+      editor.replaceChildren(...lines.map((line) => {
+        const p = document.createElement("p");
+        if (line) p.textContent = line;
+        else p.append(document.createElement("br"));
+        return p;
+      }));
+      fire(editor, "input");
+    }
+  }
+  var recipient = () => recipientOf(nameBox()?.value ?? "", ui2.view?.roster ?? []);
+  function write(person) {
+    const box = nameBox();
+    if (!box) return;
+    setValue(box, recipientText(person), ["change"]);
+    ui2.target = person;
+    ui2.note = null;
+    if (ui2.used && squash(editorText()) === squash(ui2.used.body)) use(ui2.used.id);
+    draw2();
+  }
+  function use(id) {
+    const subject = subjectBox();
+    const editor = editorBox();
+    if (!ui2.templates || !subject || !editor) {
+      ui2.note = { text: "Overseer couldn't find Torn's message box. Reload the page and try again.", bad: true };
+      draw2();
+      return;
+    }
+    const to = recipient();
+    const mail = writeMail(ui2.templates, id, to, to ? ui2.view?.issues[to.id] ?? [] : []);
+    if (!mail) return;
+    const before = ui2.used?.before && squash(editorText()) === squash(ui2.used.body) ? ui2.used.before : { subject: subject.value, nodes: [...editor.childNodes].map((n) => n.cloneNode(true)) };
+    setValue(subject, mail.subject, ["input", "change"]);
+    fillEditor(editor, mail.body);
+    ui2.used = { id, ...mail, before };
+    const age = oldFlagsAge(ui2.templates, id, to, ui2.view, Date.now());
+    const warn = age == null ? void 0 : `These flags are ${formatDuration(age / 1e3)} old, so ${to?.name} may have fixed them since. Check before you send.`;
+    ui2.note = { text: to ? `Filled in for ${to.name}. Read it over, then press Send.` : "Filled in. Pick who it is for with Write.", bad: false, undo: true, warn };
+    draw2();
+  }
+  function undo() {
+    const subject = subjectBox();
+    const editor = editorBox();
+    if (!ui2.used || !subject || !editor) return;
+    setValue(subject, ui2.used.before.subject, ["input", "change"]);
+    editor.replaceChildren(...ui2.used.before.nodes);
+    fire(editor, "input");
+    ui2.used = null;
+    ui2.note = { text: "Your earlier text is back.", bad: false };
+    draw2();
+  }
+  var noticeText = () => [...document.querySelectorAll("#info-msg-wrapper, .notification-message-wrap, .info-msg-cont")].map((el) => el.innerText ?? "").join(" ").replace(/\s+/g, " ").trim();
+  function onSend(form) {
+    const target = ui2.target;
+    const to = recipient();
+    const siteDraft = document.querySelector("#tocw-compose-banner.ok")?.textContent?.startsWith("Filled from Overseer");
+    if (!target || to?.id !== target.id || location.hash.includes("ovw=") || siteDraft) return;
+    const body = editorText();
+    if (!body) return;
+    const mail = {
+      member_id: target.id,
+      template: ui2.used?.id ?? null,
+      subject: subjectBox()?.value.trim() || "No subject",
+      body,
+      issues: ui2.view?.issues[target.id] ?? []
+    };
+    const noticeBefore = noticeText();
+    const started = Date.now();
+    let movedOn = false;
+    const left = (e) => {
+      if (!e.isTrusted) return;
+      const el = e.target;
+      if (!el?.closest("[data-ovs]")) movedOn = true;
+    };
+    window.setTimeout(() => document.addEventListener("click", left, true), 0);
+    const stop = () => {
+      window.clearInterval(timer);
+      document.removeEventListener("click", left, true);
+    };
+    const timer = window.setInterval(() => {
+      const notice = noticeText();
+      const outcome = sendOutcome({
+        notice: notice === noticeBefore ? "" : notice,
+        formGone: !form.isConnected || form.offsetParent === null,
+        emptied: (form.querySelector('input[name="subject"]')?.value ?? "") === "" && squash(form.querySelector('[contenteditable="true"]')?.innerText ?? "") === "",
+        movedOn: movedOn || !onComposePage(location.pathname, location.hash)
+      });
+      if (outcome === "sent") {
+        stop();
+        void logMail(target, mail);
+      } else if (outcome === "failed" || Date.now() - started > SEND_WAIT_MS) {
+        stop();
+        ui2.note = { text: "Torn didn't say this mail was sent, so nothing was logged on Overseer.", bad: true };
+        draw2();
+      }
+    }, 250);
+  }
+  async function logMail(to, mail) {
+    const res = await ask({ type: "mailLog", mail });
+    if (res.ok) {
+      ui2.mails[to.id] = [{ by: res.by, at: res.at, subject: mail.subject, body: mail.body, template: null }, ...ui2.mails[to.id] ?? []];
+      ui2.note = { text: `Sent to ${to.name}. Logged on their Overseer profile.`, bad: false };
+      ui2.target = null;
+      ui2.used = null;
+    } else ui2.note = { text: `Sent on Torn, but Overseer couldn't log it: ${res.error ?? "no answer"}.`, bad: true };
+    draw2();
+  }
+  function toggleBar(title, open, onToggle, link) {
+    return h(
+      "div",
+      { class: `ovs-ftabbar ovs-split${open ? " ovs-ftab-on" : ""}` },
+      h(
+        "button",
+        { class: "ovs-split-main", type: "button", "aria-expanded": String(open), onClick: onToggle },
+        logoIcon(16),
+        h("b", {}, title),
+        h("span", { class: "ovs-spacer" }),
+        link ? null : h("span", { class: "ovs-muted" }, "Overseer · leaders"),
+        link ? null : h("span", { class: "ovs-caret", "aria-hidden": "true" }, open ? "▴" : "▾")
+      ),
+      link,
+      link ? h("button", { class: "ovs-split-caret", type: "button", "aria-label": open ? "Close" : "Open", onClick: onToggle }, open ? "▴" : "▾") : null
+    );
+  }
+  function mailedIcon(row, side) {
+    const mails = ui2.mails[row.id];
+    if (!mails?.length) return null;
+    const pop = h(
+      "div",
+      { class: `ovs-pop ovs-pop-${side}` },
+      h(
+        "div",
+        { class: "ovs-pop-box" },
+        ...mails.map(
+          (m) => h(
+            "div",
+            { class: "ovs-pop-mail" },
+            h("div", { class: "ovs-muted" }, "Sent by ", h("b", {}, m.by), ` · ${mailStamp(m.at)}`),
+            h("b", { class: "ovs-pop-subject" }, m.subject),
+            h("div", { class: "ovs-pop-body" }, m.body)
+          )
+        )
+      )
+    );
+    pop.hidden = true;
+    const show = (on) => {
+      pop.hidden = !on;
+      button.setAttribute("aria-expanded", String(on));
+    };
+    const button = h("button", {
+      class: "ovs-btn ovs-icon ovs-mailed",
+      type: "button",
+      "aria-label": `Mail sent to ${row.name}`,
+      "aria-expanded": "false",
+      onClick: () => show(true),
+      onFocus: () => show(true),
+      onBlur: () => show(false)
+    }, mailIcon(16));
+    return h("span", { class: "ovs-popwrap", onMouseenter: () => show(true), onMouseleave: () => show(false) }, button, pop);
+  }
+  function writeButton(row) {
+    const picked = recipient()?.id === row.id && ui2.target?.id === row.id;
+    return h(
+      "button",
+      { class: `ovs-btn${picked ? " ovs-picked" : ""}`, type: "button", "aria-label": `Write to ${row.name}`, onClick: () => write({ id: row.id, name: row.name }) },
+      picked ? "Added" : "Write"
+    );
+  }
+  function noteEl() {
+    if (!ui2.note) return null;
+    const note = h(
+      "p",
+      { class: ui2.note.bad ? "ovs-bad" : "ovs-ok", role: "status" },
+      ui2.note.text,
+      ui2.note.undo && ui2.used ? h("button", { class: "ovs-hmore", type: "button", onClick: undo }, "Undo") : null
+    );
+    return ui2.note.warn ? h("div", {}, note, h("p", { class: "ovs-warn", role: "alert" }, ui2.note.warn)) : note;
+  }
+  function draw2() {
+    if (ui2.topBox) {
+      const body = !ui2.hlOpen ? null : h(
+        "div",
+        { class: "ovs-drop" },
+        highlightStrip(ui2.view, false, () => void load(true)),
+        ui2.error ? h("p", { class: "ovs-bad" }, ui2.error) : null,
+        ...ui2.view ? highlightColumns(ui2.view, {
+          open: ui2.line,
+          setOpen: (key) => {
+            ui2.line = key;
+            draw2();
+          },
+          all: ui2.all,
+          redraw: draw2,
+          beside: (row, side) => [writeButton(row), mailedIcon(row, side)]
+        }, Date.now()) : ui2.error ? [] : [h("p", { class: "ovs-muted" }, "Loading…")]
+      );
+      ui2.topBox.replaceChildren(
+        toggleBar("Faction Highlights", ui2.hlOpen, () => {
+          ui2.hlOpen = !ui2.hlOpen;
+          void host().set({ [HL_KEY]: ui2.hlOpen });
+          draw2();
+        }, null),
+        ...body ? [body] : []
+      );
+    }
+    if (ui2.bottomBox) {
+      const list2 = !ui2.tplOpen ? null : h(
+        "div",
+        { class: "ovs-drop" },
+        noteEl(),
+        ui2.tplError ? h("p", { class: "ovs-bad" }, ui2.tplError) : null,
+        ui2.templates ? h(
+          "div",
+          { class: "ovs-hbox" },
+          ...ui2.templates.templates.map(
+            (t) => h(
+              "div",
+              { class: "ovs-tpl" },
+              h("span", { class: "ovs-htext" }, h("b", {}, t.name), h("span", {}, t.when)),
+              h("button", { class: `ovs-btn${ui2.used?.id === t.id ? " ovs-picked" : ""}`, type: "button", "aria-label": `Use template: ${t.name}`, onClick: () => use(t.id) }, ui2.used?.id === t.id ? "Added" : "Use")
+            )
+          )
+        ) : ui2.tplError ? null : h("p", { class: "ovs-muted" }, "Loading…")
+      );
+      ui2.bottomBox.replaceChildren(
+        ...ui2.tplOpen ? [] : [noteEl()].filter((n) => n != null),
+        toggleBar("Faction Templates", ui2.tplOpen, () => {
+          ui2.tplOpen = !ui2.tplOpen;
+          void host().set({ [TPL_KEY]: ui2.tplOpen });
+          draw2();
+        }, newTab(`${SITE}/faction/command#message-templates`, "Edit templates on Overseer ↗")),
+        ...list2 ? [list2] : []
+      );
+    }
+  }
+  async function load(force) {
+    const [hl, tpl, mails] = await Promise.all([
+      ask({ type: "highlights", force }),
+      ask({ type: "templates", force }),
+      ask({ type: "mails", force })
+    ]);
+    if (hl.ok) ui2.view = hl.view;
+    ui2.error = hl.ok ? null : hl.error ?? "Couldn't load the highlights.";
+    if (tpl.ok) ui2.templates = tpl.set;
+    ui2.tplError = tpl.ok ? null : tpl.error ?? "Couldn't load the templates.";
+    if (mails.ok) ui2.mails = mails.mails;
+    const id = writeTarget(location.hash);
+    if (id != null && !ui2.target) {
+      const person = ui2.view?.roster.find((p) => p.id === id);
+      if (person) ui2.target = person;
+    }
+    draw2();
+  }
+  function ensureCompose(state) {
+    if (!state.canLead || !state.prefs.tornCommand || !onComposePage(location.pathname, location.hash)) {
+      ui2.top?.remove();
+      ui2.bottom?.remove();
+      ui2.top = ui2.bottom = ui2.topBox = ui2.bottomBox = null;
+      return;
+    }
+    const form = document.querySelector("#editor-form");
+    if (!form) return;
+    if (form !== ui2.form) {
+      ui2.form = form;
+      ui2.used = null;
+      onTrusted(form, "click", (e) => {
+        const button = e.target?.closest("button, input[type=submit]");
+        const label = button instanceof HTMLInputElement ? button.value : button?.textContent ?? "";
+        if (label.trim().toLowerCase() === "send") onSend(form);
+      }, true);
+      const box = nameBox();
+      if (box) onTrusted(box, "change", () => draw2());
+    }
+    let drew = false;
+    if (!ui2.top?.isConnected) {
+      const row = document.querySelector("ul.mailbox-action-wrapper");
+      const { host: el, root } = sealedHost("mail-highlights");
+      ui2.topBox = h("div", { class: "ovs ovs-fbars" });
+      root.append(ui2.topBox);
+      if (row) (row.parentElement?.classList.contains("mailbox-wrapper") ? row.parentElement : row).after(el);
+      else form.before(el);
+      ui2.top = el;
+      drew = true;
+    }
+    if (!ui2.bottom?.isConnected) {
+      const { host: el, root } = sealedHost("mail-templates");
+      ui2.bottomBox = h("div", { class: "ovs ovs-fbars ovs-under" });
+      root.append(ui2.bottomBox);
+      form.after(el);
+      ui2.bottom = el;
+      drew = true;
+    }
+    if (drew) draw2();
+    if (!ui2.loaded) {
+      ui2.loaded = true;
+      void load(false);
+    }
+  }
+
+  // ../../web/src/lib/format.ts
+  function formatDuration2(seconds) {
+    if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "Ready";
+    const total = Math.floor(seconds);
+    const d = Math.floor(total / 86400);
+    const h2 = Math.floor(total % 86400 / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    const s = total % 60;
+    if (d > 0) return `${d}d ${h2}h`;
+    if (h2 > 0) return `${h2}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  // ../../web/src/api/tornParse.ts
+  var oNum = (value) => typeof value === "number" && Number.isFinite(value) ? value : typeof value === "object" && value && "value" in value && typeof value.value === "number" ? value.value : null;
+  var oStr = (value) => typeof value === "string" && value.trim() ? value : null;
+  var asObject = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  function asRows(value) {
+    if (Array.isArray(value)) return value.filter((r) => r && typeof r === "object");
+    if (value && typeof value === "object") {
+      return Object.values(value).filter((r) => r && typeof r === "object");
+    }
+    return [];
+  }
+  function toNum(value) {
+    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+    if (typeof value === "string" && value.trim()) {
+      const n = Number(value.replace(/,/g, ""));
+      return Number.isFinite(n) ? n : null;
+    }
+    if (value && typeof value === "object" && "value" in value) return toNum(value.value);
+    return null;
+  }
+  function onlineStatusOf(lastAction) {
+    const status = (oStr(lastAction.status) ?? "").toLowerCase();
+    if (status === "online") return "Online";
+    if (status === "idle") return "Idle";
+    return "Offline";
+  }
+
+  // ../../web/src/api/tornArmoryParse.ts
+  var ARMORY_CATEGORIES = [
+    "weapons",
+    "armor",
+    "temporary",
+    "medical",
+    // Candy, alcohol, energy drinks — previously folded into other selections.
+    "consumables",
+    "drugs",
+    "boosters",
+    // Tools, Materials, Enhancers, and (since Torn merged the old separate cesium
+    // armory into it) Cesium-137. OC tool/material items live here only.
+    "utilities",
+    // Loot-crate style items; rarely stocked. Its tab only renders when non-empty.
+    "loot"
+  ];
+  var DURABLE_CATEGORIES = /* @__PURE__ */ new Set(["weapons", "armor"]);
+  var ARMORY_PAGE_LIMIT = 100;
+  function parseArmoryInventoryPage(raw, category) {
+    const root = asObject(raw);
+    const byId = /* @__PURE__ */ new Map();
+    for (const row of asRows(root.inventory)) {
+      const o = asObject(row);
+      const id = toNum(o.id ?? o.ID) ?? 0;
+      if (id <= 0) continue;
+      const amount = Math.max(0, toNum(o.amount ?? o.quantity) ?? 0);
+      const loaned = o.loaned != null && typeof o.loaned === "object" ? amount : 0;
+      const units = DURABLE_CATEGORIES.has(category) ? parseUnits(o) : void 0;
+      const existing = byId.get(id);
+      if (existing) {
+        existing.quantity += amount;
+        existing.loaned += loaned;
+        existing.available = Math.max(0, existing.quantity - existing.loaned);
+        if (existing.name == null) existing.name = oStr(o.name);
+        if (existing.type == null) existing.type = oStr(o.type);
+        if (units) existing.units = [...existing.units ?? [], ...units];
+      } else {
+        byId.set(id, {
+          category,
+          id,
+          name: oStr(o.name),
+          type: oStr(o.type),
+          quantity: amount,
+          available: Math.max(0, amount - loaned),
+          loaned,
+          ...units ? { units } : {}
+        });
+      }
+    }
+    const meta = asObject(root._metadata);
+    const links = asObject(meta.links);
+    return { items: [...byId.values()], next: oStr(links.next) };
+  }
+  function parseUnits(o) {
+    const uids = (Array.isArray(o.uids) ? o.uids : []).map((u) => toNum(u) ?? 0).filter((u) => u > 0);
+    const l = o.loaned != null && typeof o.loaned === "object" ? asObject(o.loaned) : null;
+    const loanedTo = l ? { id: toNum(l.id) ?? 0, name: oStr(l.name) } : null;
+    return uids.map((uid) => ({ uid, loanedTo, stackSize: uids.length }));
+  }
+  function mergeItems(pages) {
+    const byId = /* @__PURE__ */ new Map();
+    for (const page of pages) {
+      for (const it of page) {
+        const cur = byId.get(it.id);
+        if (!cur) {
+          byId.set(it.id, { ...it, ...it.units ? { units: [...it.units] } : {} });
+          continue;
+        }
+        if (it.units) cur.units = [...cur.units ?? [], ...it.units];
+        cur.quantity += it.quantity;
+        cur.loaned += it.loaned;
+        cur.available = Math.max(0, cur.quantity - cur.loaned);
+        cur.name ??= it.name;
+        cur.type ??= it.type;
+      }
+    }
+    return [...byId.values()];
+  }
+
+  // ../../web/src/api/tornOcParse.ts
+  var OC_FINISHED = /* @__PURE__ */ new Set(["successful", "expired", "failure", "completed"]);
+  function parseItemRequirement(raw) {
+    const req2 = asObject(raw);
+    const id = oNum(req2.id);
+    if (id == null || id <= 0) return null;
+    return {
+      id,
+      isAvailable: req2.is_available === true,
+      isReusable: req2.is_reusable === true
+    };
+  }
+  function parseOcSlot(raw) {
+    const slot = asObject(raw);
+    const info = asObject(slot.position_info);
+    const user = asObject(slot.user);
+    const rawUserId = oNum(user.id) ?? oNum(slot.user_id);
+    return {
+      position: oStr(info.label) ?? oStr(slot.position),
+      userId: rawUserId != null && rawUserId > 0 ? rawUserId : null,
+      progress: oNum(user.progress),
+      passRate: oNum(slot.checkpoint_pass_rate),
+      itemRequirement: parseItemRequirement(slot.item_requirement)
+    };
+  }
+  function parseFactionOcData(raw) {
+    const rawCrimes = Array.isArray(raw.crimes) ? raw.crimes : Array.isArray(raw.organizedCrimes) ? raw.organizedCrimes : Array.isArray(raw.organizedcrimes) ? raw.organizedcrimes : [];
+    const crimes = [];
+    const byMember = /* @__PURE__ */ new Map();
+    for (const c of rawCrimes) {
+      const crime = asObject(c);
+      if (OC_FINISHED.has((oStr(crime.status) ?? "").toLowerCase())) continue;
+      const oc = {
+        id: oNum(crime.id),
+        name: oStr(crime.name),
+        difficulty: oNum(crime.difficulty),
+        status: oStr(crime.status),
+        readyAt: oNum(crime.ready_at),
+        expiredAt: oNum(crime.expired_at),
+        slots: (Array.isArray(crime.slots) ? crime.slots : []).map(parseOcSlot)
+      };
+      crimes.push(oc);
+      for (const slot of oc.slots) {
+        if (slot.userId != null && slot.userId > 0) byMember.set(slot.userId, oc);
+      }
+    }
+    return { crimes, byMember, unreadable: false };
+  }
+
+  // ../../web/src/features/faction/ocReference.ts
+  function ocNameKey(name) {
+    return name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+  var I = {
+    lockpicks: { id: 1203, name: "Lockpicks", type: "Tool" },
+    jemmy: { id: 568, name: "Jemmy", type: "Tool" },
+    net: { id: 1362, name: "Net", type: "Tool" },
+    cassock: { id: 1313, name: "Cassock", type: "Tool" },
+    policeBadge: { id: 1350, name: "Police Badge", type: "Tool" },
+    dslrCamera: { id: 1383, name: "DSLR Camera", type: "Tool" },
+    rfDetector: { id: 1380, name: "RF Detector", type: "Tool" },
+    constructionHelmet: { id: 643, name: "Construction Helmet", type: "Defensive" },
+    binoculars: { id: 1258, name: "Binoculars", type: "Other" },
+    billfold: { id: 1080, name: "Billfold", type: "Supply Pack" },
+    wireCutters: { id: 981, name: "Wire Cutters", type: "Tool" },
+    boltCutters: { id: 159, name: "Bolt Cutters", type: "Tool" },
+    dentalMirror: { id: 1284, name: "Dental Mirror", type: "Tool" },
+    wirelessDongle: { id: 579, name: "Wireless Dongle", type: "Enhancer" },
+    ladder: { id: 980, name: "Ladder", type: "Tool" },
+    angleGrinder: { id: 1509, name: "Angle Grinder", type: "Tool" },
+    handDrill: { id: 1331, name: "Hand Drill", type: "Tool" },
+    cigarCutter: { id: 1223, name: "Cigar Cutter", type: "Tool" },
+    carBattery: { id: 884, name: "Car Battery", type: "Tool" },
+    cutThroatRazor: { id: 567, name: "Cut-Throat Razor", type: "Enhancer" },
+    shavingFoam: { id: 1217, name: "Shaving Foam", type: "Material" },
+    dogTreats: { id: 1361, name: "Dog Treats", type: "Material" },
+    cellPhone: { id: 1096, name: "Cell Phone", type: "Material" },
+    idBadge: { id: 1381, name: "ID Badge", type: "Material" },
+    atmKey: { id: 1379, name: "ATM Key", type: "Tool" },
+    gasoline: { id: 172, name: "Gasoline", type: "Material" },
+    pcp: { id: 201, name: "PCP", type: "Drug" },
+    blankCasinoChips: { id: 327, name: "Blank Casino Chips", type: "Material" },
+    zipTies: { id: 1429, name: "Zip Ties", type: "Material" },
+    polymorphicVirus: { id: 70, name: "Polymorphic Virus", type: "Tool" },
+    sprayPaintBlack: { id: 856, name: "Spray Paint : Black", type: "Material" },
+    chloroform: { id: 576, name: "Chloroform", type: "Enhancer" },
+    c4Explosive: { id: 190, name: "C4 Explosive", type: "Material" },
+    flashGrenade: { id: 222, name: "Flash Grenade", type: "Temporary" },
+    thermite: { id: 1461, name: "Thermite", type: "Material" },
+    ipecacSyrup: { id: 1363, name: "Ipecac Syrup", type: "Medical" },
+    tunnelingVirus: { id: 71, name: "Tunneling Virus", type: "Tool" },
+    coreDrill: { id: 1431, name: "Core Drill", type: "Tool" },
+    shapedCharge: { id: 1430, name: "Shaped Charge", type: "Material" },
+    firewalkVirus: { id: 103, name: "Firewalk Virus", type: "Tool" },
+    smokeGrenade: { id: 226, name: "Smoke Grenade", type: "Temporary" },
+    stealthVirus: { id: 73, name: "Stealth Virus", type: "Tool" },
+    razorWire: { id: 1259, name: "Razor Wire", type: "Material" },
+    floorCleaner: { id: 1277, name: "Floor Cleaner", type: "Material" }
+  };
+  var req = (item, qty = 1) => ({ ...item, qty });
+  var OC_CRIME_REFERENCE = [
+    { level: 1, name: "First Aid and Abet", days: 3, people: 3, tools: [req(I.lockpicks)], materials: [req(I.shavingFoam)] },
+    { level: 1, name: "Mob Mentality", days: 4, people: 4, tools: [req(I.jemmy, 2)], materials: [] },
+    { level: 1, name: "Pet Project", days: 3, people: 3, tools: [req(I.net), req(I.lockpicks)], materials: [req(I.dogTreats)] },
+    { level: 2, name: "Thou Shalt Not Steal", days: 3, people: 3, tools: [req(I.lockpicks), req(I.cassock)], materials: [req(I.cellPhone)] },
+    { level: 2, name: "Cash Me if You Can", days: 3, people: 3, tools: [], materials: [req(I.idBadge), req(I.atmKey)] },
+    { level: 2, name: "Best of the Lot", days: 4, people: 4, tools: [req(I.lockpicks), req(I.policeBadge)], materials: [] },
+    { level: 3, name: "Smoke and Wing Mirrors", days: 4, people: 4, tools: [req(I.dslrCamera), req(I.rfDetector)], materials: [] },
+    { level: 3, name: "Market Forces", days: 5, people: 5, tools: [], materials: [req(I.gasoline)] },
+    { level: 3, name: "Gaslight the Way", days: 6, people: 6, tools: [req(I.constructionHelmet, 3)], materials: [req(I.idBadge, 3)] },
+    { level: 4, name: "Snow Blind", days: 4, people: 4, tools: [], materials: [req(I.pcp)] },
+    { level: 4, name: "Plucking the Lotus Petal", days: 4, people: 4, tools: [], materials: [req(I.blankCasinoChips)] },
+    { level: 4, name: "Stage Fright", days: 6, people: 6, tools: [req(I.binoculars)], materials: [] },
+    { level: 5, name: "Guardian Ángels", days: 3, people: 3, tools: [], materials: [req(I.handDrill)] },
+    { level: 5, name: "Honey Trap", days: 3, people: 3, tools: [req(I.billfold, 2)], materials: [] },
+    { level: 5, name: "Counter Offer", days: 5, people: 5, tools: [req(I.wireCutters), req(I.lockpicks)], materials: [req(I.zipTies, 2), req(I.polymorphicVirus)] },
+    { level: 5, name: "No Reserve", days: 3, people: 3, tools: [req(I.boltCutters)], materials: [req(I.sprayPaintBlack), req(I.chloroform)] },
+    { level: 6, name: "Bidding War", days: 6, people: 6, tools: [req(I.jemmy), req(I.dentalMirror)], materials: [req(I.c4Explosive, 2), req(I.flashGrenade)] },
+    { level: 6, name: "Leave No Trace", days: 3, people: 3, tools: [req(I.policeBadge, 2)], materials: [] },
+    { level: 6, name: "Dish It Out", days: 5, people: 5, tools: [req(I.boltCutters), req(I.wireCutters)], materials: [req(I.thermite, 2), req(I.ipecacSyrup)] },
+    { level: 6, name: "Sneaky Git Grab", days: 4, people: 4, tools: [req(I.wirelessDongle)], materials: [req(I.tunnelingVirus)] },
+    { level: 7, name: "Blast from the Past", days: 6, people: 6, tools: [], materials: [req(I.coreDrill), req(I.zipTies), req(I.shapedCharge), req(I.firewalkVirus)] },
+    { level: 7, name: "Window of Opportunity", days: 5, people: 5, tools: [req(I.wireCutters), req(I.ladder, 2), req(I.angleGrinder, 2)], materials: [req(I.razorWire, 2), req(I.floorCleaner, 2)] },
+    { level: 8, name: "Break the Bank", days: 6, people: 6, tools: [req(I.handDrill, 5)], materials: [req(I.zipTies)] },
+    { level: 8, name: "Stacking the Deck", days: 4, people: 4, tools: [req(I.jemmy)], materials: [req(I.smokeGrenade), req(I.idBadge), req(I.stealthVirus)] },
+    { level: 8, name: "Manifest Cruelty", days: 4, people: 4, tools: [req(I.cigarCutter), req(I.carBattery)], materials: [req(I.zipTies), req(I.stealthVirus)] },
+    { level: 9, name: "Ace in the Hole", days: 5, people: 5, tools: [], materials: [req(I.idBadge)] },
+    { level: 9, name: "Gone Fission", days: 5, people: 5, tools: [req(I.dslrCamera), req(I.cutThroatRazor)], materials: [req(I.zipTies), req(I.thermite), req(I.c4Explosive)] }
+  ];
+  var OC_ITEM_NAMES = new Set(
+    OC_CRIME_REFERENCE.flatMap((c) => [...c.tools, ...c.materials]).map((i) => i.name.trim().toLowerCase())
+  );
+  var OC_REFERENCE_ITEM_IDS = [
+    ...new Set(OC_CRIME_REFERENCE.flatMap((c) => [...c.tools, ...c.materials]).map((i) => i.id))
+  ];
+  var OC_ITEM_CATALOG = (() => {
+    const m = /* @__PURE__ */ new Map();
+    for (const c of OC_CRIME_REFERENCE) {
+      for (const it of [...c.tools, ...c.materials]) {
+        if (!m.has(it.id)) m.set(it.id, { name: it.name, type: it.type });
+      }
+    }
+    return m;
+  })();
+
+  // ../../web/src/features/faction/armoryLowStock.ts
+  var norm = (s) => s.trim().toLowerCase();
+  function evaluateLowStock(items, rules) {
+    const byName = /* @__PURE__ */ new Map();
+    const byCategory = /* @__PURE__ */ new Map();
+    let ocItemsRule = null;
+    for (const rule of rules) {
+      if (rule.scope === "item" && rule.item_name) {
+        byName.set(norm(rule.item_name), rule);
+      } else if (rule.scope === "category" && rule.category) {
+        if (rule.category === "oc-items") ocItemsRule = rule;
+        else byCategory.set(rule.category, rule);
+      }
+    }
+    const flagged = [];
+    for (const item of items) {
+      if (item.quantity <= 0) continue;
+      const nameKey = item.name ? norm(item.name) : null;
+      const rule = (nameKey ? byName.get(nameKey) : void 0) ?? (nameKey && ocItemsRule && OC_ITEM_NAMES.has(nameKey) ? ocItemsRule : void 0) ?? byCategory.get(item.category);
+      if (!rule) continue;
+      if (item.available < rule.threshold) {
+        flagged.push({ item, threshold: rule.threshold, rule });
+      }
+    }
+    flagged.sort((a, b) => a.item.available - b.item.available || b.item.quantity - a.item.quantity);
+    return flagged;
+  }
+
+  // ../../web/src/features/faction/armoryBriefing.ts
+  var CONSUMABLE = /* @__PURE__ */ new Set([
+    "drugs",
+    "medical",
+    "boosters",
+    "consumables",
+    "temporary"
+  ]);
+  var LOW_AVAILABLE = 25;
+  function armoryBriefing(items, lowAvailable = LOW_AVAILABLE, rules = []) {
+    const fullyLoaned = items.filter((i) => !CONSUMABLE.has(i.category) && i.quantity > 0 && i.available === 0).sort((a, b) => b.quantity - a.quantity);
+    if (rules.length > 0) {
+      const low2 = evaluateLowStock(items, rules).map((f) => f.item);
+      return { low: low2, fullyLoaned, usingRules: true };
+    }
+    const low = items.filter((i) => CONSUMABLE.has(i.category) && i.quantity > 0 && i.available <= lowAvailable).sort((a, b) => a.available - b.available || b.quantity - a.quantity);
+    return { low, fullyLoaned, usingRules: false };
+  }
+
+  // ../../web/src/features/faction/command/commandFlagsRollup.ts
+  function tierFor(opts) {
+    if (opts.severe || opts.repeatOffender || opts.issueCount >= 3) return "critical";
+    if (opts.issueCount === 2) return "warning";
+    return "minor";
+  }
+
+  // ../../web/src/features/faction/yataModel.ts
+  var YATA_STORED_FRESH_MS = 24 * 60 * 60 * 1e3;
+  var YATA_REPORT_EVERY_MS = 55 * 60 * 1e3;
+
+  // ../../web/src/features/faction/leadership/requirementsModel.ts
+  var REQUIREMENT_KINDS = ["login", "oc", "chain_event", "energy", "war", "shift_no_show", "yata", "overseer", "discord", "ffscouter"];
+  var KIND_SET = new Set(REQUIREMENT_KINDS);
+  var OUTSIDE_FLAG_TYPES = /* @__PURE__ */ new Set(["missing_yata", "not_on_overseer", "not_in_discord", "ffscouter_missing"]);
+  function isOutsideFlag(type) {
+    return OUTSIDE_FLAG_TYPES.has(type);
+  }
+  var REQUIREMENT_MAX = REQUIREMENT_KINDS.length;
+
+  // ../../web/src/features/faction/command/highlightsModel.ts
+  var RECRUIT_FLAG = "onboarding_overdue";
+  function isInTornFlag(flag2) {
+    return !isOutsideFlag(flag2.type) && flag2.type !== RECRUIT_FLAG;
+  }
+  function splitHighlightFlags(rows, recruitIds) {
+    const critical = [];
+    const inTorn = [];
+    const outside = [];
+    for (const row of rows) {
+      const { id, name, lastActionTs } = row.score;
+      const mine = row.selectable.filter(isInTornFlag);
+      const t = tierFor({ severe: false, repeatOffender: row.isRepeatOffender, issueCount: mine.length });
+      const tier = t === "minor" ? null : t;
+      for (const flag2 of mine) {
+        const line = {
+          id,
+          name,
+          flag: flag2,
+          lastLoginTs: lastActionTs,
+          back: flag2.type === "req_login" && flag2.overAt != null,
+          tier
+        };
+        if (flag2.timing?.critical) critical.push(line);
+        else inTorn.push(line);
+      }
+      const out = row.selectable.filter((f) => isOutsideFlag(f.type));
+      if (out.length > 0 && !recruitIds.has(id)) {
+        const of = (type) => out.find((f) => f.type === type) ?? null;
+        outside.push({
+          id,
+          name,
+          yata: of("missing_yata"),
+          overseer: of("not_on_overseer"),
+          discord: of("not_in_discord"),
+          ffscouter: of("ffscouter_missing"),
+          flags: out
+        });
+      }
+    }
+    const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    const TIER = { critical: 0, warning: 1 };
+    const rank = (l) => l.tier ? TIER[l.tier] : 2;
+    const due = (l) => l.flag.timing?.excusesAtMs ?? Number.POSITIVE_INFINITY;
+    critical.sort((a, b) => a.flag.timing.sinceMs - b.flag.timing.sinceMs || byName(a, b));
+    inTorn.sort((a, b) => rank(a) - rank(b) || (a.tier ? byName(a, b) : 0) || compare(due(a), due(b)) || byName(a, b));
+    outside.sort((a, b) => b.flags.length - a.flags.length || byName(a, b));
+    return { critical, inTorn, outside };
+  }
+  function compare(a, b) {
+    return a === b ? 0 : a < b ? -1 : 1;
+  }
+  var SHORT = {
+    req_login: "no login",
+    req_oc: "no OC",
+    low_energy: "low energy",
+    req_chain_event: "missed a chain event",
+    req_war: "low war hits",
+    chain_watch_no_shows: "missed a watch shift",
+    below_chain_min: "below the chain minimum"
+  };
+  var OTHER = "inactive or low engagement";
+  function inTornSummary(lines) {
+    const counts = /* @__PURE__ */ new Map();
+    let away = 0;
+    let back = 0;
+    for (const l of lines) {
+      if (l.flag.type === "req_login") {
+        away++;
+        if (l.back) back++;
+        continue;
+      }
+      const label = SHORT[l.flag.type] ?? OTHER;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    if (away > 0) {
+      counts.set(back === 0 ? "no login" : back === away ? "no login, back since" : `no login (${back} back since)`, away);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label, n]) => `${n} ${label}`).join(" · ");
+  }
+  var OUTSIDE_LABEL = { overseer: "Overseer", yata: "Yata", discord: "Discord", ffscouter: "FFScouter" };
+  function outsideCounts(lines) {
+    return ["overseer", "yata", "discord", "ffscouter"].map((key) => ({ key, count: lines.filter((l) => l[key]).length })).filter((c) => c.count > 0);
+  }
+  function outsideSummary(lines) {
+    return outsideCounts(lines).map((c) => `${c.count} ${OUTSIDE_LABEL[c.key]}`).join(" · ");
+  }
+  function outsideCell(flag2) {
+    if (!flag2) return "Done";
+    if (flag2.type === "not_on_overseer") return flag2.label.startsWith("Signed out") ? "Signed out" : "Never signed in";
+    if (flag2.type === "not_in_discord") return flag2.label.startsWith("Not verified") ? "Not verified" : "Not in the server";
+    if (flag2.type === "ffscouter_missing") return flag2.label.endsWith("disconnected") ? "Disconnected" : "Not connected";
+    if (flag2.label.startsWith("Stopped")) return "Stopped sharing";
+    return flag2.label.startsWith("Missing") ? flag2.label : "Not enrolled";
+  }
+
+  // ../../web/src/features/faction/command/signalModel.ts
+  var TONE_OF = { blocked: "red", ready: "green", other: "muted" };
+  function worstTone(signals) {
+    const tones = signals.filter((s) => s.count > 0 && s.inStrip !== false).map((s) => TONE_OF[s.tone] ?? "amber");
+    return tones.includes("red") ? "red" : tones.includes("amber") ? "amber" : tones[0] ?? "muted";
+  }
+  function signalSummary(signals) {
+    return signals.filter((s) => s.count > 0 && s.inStrip !== false).map((s) => `${s.count} ${s.label}`).join(" · ");
+  }
+  function signalTotal(signals) {
+    return signals.filter((s) => s.inStrip !== false).reduce((n, s) => n + s.count, 0);
+  }
+
+  // ../../web/src/features/faction/memberReadiness.ts
+  function isHomebound(stateDescription) {
+    const d = (stateDescription ?? "").toLowerCase();
+    return /return/.test(d) || /to torn/.test(d);
+  }
+  function destinationFrom(stateDescription) {
+    const d = (stateDescription ?? "").trim();
+    const isTorn = (s) => /^torn$/i.test(s.trim());
+    const fromTo = d.match(/from\s+(.+?)\s+to\s+(.+?)\.?$/i);
+    if (fromTo) {
+      const [, origin, dest] = fromTo;
+      return (isTorn(origin) ? dest : origin).trim();
+    }
+    const from = d.match(/from\s+(.+?)\.?$/i);
+    if (from && !isTorn(from[1])) return from[1].trim();
+    const to = d.match(/to\s+(.+?)\.?$/i);
+    if (to && !isTorn(to[1])) return to[1].trim();
+    const inC = d.match(/^in\s+(.+?)\.?$/i);
+    if (inC) return inC[1].trim();
+    return null;
+  }
+  function memberReadiness(m) {
+    const state = (m.state ?? "").toLowerCase();
+    if (!state || state === "okay") {
+      return base({ label: "Ready", tone: "ready", category: "ready", available: true });
+    }
+    if (state === "hospital") {
+      const secs = m.stateUntil ? m.stateUntil - Math.floor(Date.now() / 1e3) : 0;
+      return base({
+        label: secs > 0 ? `Hospital (${formatDuration2(secs)})` : "Hospital",
+        tone: "hospital",
+        category: "hospital",
+        releaseAt: m.stateUntil ?? null,
+        detail: m.stateDescription ?? void 0
+      });
+    }
+    if (state === "traveling") {
+      const homebound = isHomebound(m.stateDescription);
+      const dest = destinationFrom(m.stateDescription);
+      const secs = m.stateUntil ? m.stateUntil - Math.floor(Date.now() / 1e3) : 0;
+      const eta = secs > 0 ? formatDuration2(secs) : null;
+      if (homebound) {
+        return base({
+          label: eta ? `Returning · ${eta}` : "Returning",
+          tone: "away",
+          category: "traveling",
+          homebound: true,
+          country: dest,
+          detail: dest ? `Returning to Torn from ${dest}` : "Returning to Torn"
+        });
+      }
+      return base({
+        label: dest ? `Traveling · ${dest}` : "Traveling",
+        tone: "away",
+        category: "traveling",
+        country: dest,
+        detail: eta ? `Landing abroad in ${eta}` : dest ? `Traveling to ${dest}` : "Traveling abroad"
+      });
+    }
+    if (state === "abroad") {
+      const dest = destinationFrom(m.stateDescription);
+      return base({
+        label: dest ? `Abroad · ${dest}` : "Abroad",
+        tone: "away",
+        category: "abroad",
+        country: dest,
+        detail: dest ? `In ${dest}` : void 0
+      });
+    }
+    if (state === "jail") {
+      const secs = m.stateUntil ? m.stateUntil - Math.floor(Date.now() / 1e3) : 0;
+      return base({
+        label: secs > 0 ? `Jail (${formatDuration2(secs)})` : "Jail",
+        tone: "jail",
+        category: "jail",
+        releaseAt: m.stateUntil ?? null,
+        detail: m.stateDescription ?? void 0
+      });
+    }
+    return base({ label: m.state, tone: "other", category: "other" });
+  }
+  function base(p) {
+    return {
+      available: false,
+      releaseAt: null,
+      homebound: false,
+      ...p
+    };
+  }
+
+  // ../../web/src/features/settings/thresholdsModel.ts
+  var OC_TIER_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  var OC_TIER_KEYS = OC_TIER_LEVELS.flatMap(
+    (n) => [`ocTier${n}High`, `ocTier${n}Low`, `ocTier${n}Off`]
+  );
+  var BASE_DEFAULTS = {
+    inactiveDays: 7,
+    expiringHours: 24,
+    armoryLow: 25,
+    ocPassRate: 50,
+    ocInactiveDays: 14,
+    ocWeightBreak: 11,
+    ocCprHigh: 65,
+    ocCprLow: 60,
+    warReserveOnAttack: 0,
+    warReservationsPerMember: 1,
+    warMemberTeamView: 1,
+    warHoldSeconds: 60,
+    officerAlerts: 0,
+    respectGoal: 0,
+    ocCprMode: 0,
+    ocPassRateOff: 0,
+    ocInactiveOff: 0
+  };
+  var DEFAULT_THRESHOLDS = {
+    ...BASE_DEFAULTS,
+    ...Object.fromEntries(OC_TIER_KEYS.map((k) => [k, 0]))
+  };
+  var BASE_AREAS = {
+    inactiveDays: "members",
+    expiringHours: "recruiting",
+    armoryLow: "armory",
+    ocPassRate: "oc",
+    ocInactiveDays: "oc",
+    ocWeightBreak: "oc",
+    ocCprHigh: "oc",
+    ocCprLow: "oc",
+    warReserveOnAttack: "war",
+    warReservationsPerMember: "war",
+    warMemberTeamView: "war",
+    warHoldSeconds: "war",
+    officerAlerts: "command",
+    respectGoal: "command",
+    ocCprMode: "oc",
+    ocPassRateOff: "oc",
+    ocInactiveOff: "oc"
+  };
+  var THRESHOLD_AREAS = {
+    ...BASE_AREAS,
+    ...Object.fromEntries(OC_TIER_KEYS.map((k) => [k, "oc"]))
+  };
+  function posNum(value, fallback) {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+  }
+  function flag(value) {
+    return value === 1 ? 1 : 0;
+  }
+  function teamView(value) {
+    return value === 0 || value === 1 || value === 2 ? value : DEFAULT_THRESHOLDS.warMemberTeamView;
+  }
+  function tierCpr(value) {
+    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100 ? value : 0;
+  }
+  function readKey(key, value) {
+    if (key === "warReserveOnAttack" || key === "officerAlerts" || key === "ocCprMode") return flag(value);
+    if (key === "ocPassRateOff" || key === "ocInactiveOff") return flag(value);
+    if (/^ocTier\d+Off$/.test(key)) return flag(value);
+    if (/^ocTier\d+(High|Low)$/.test(key)) return tierCpr(value);
+    if (key === "warMemberTeamView") return teamView(value);
+    if (key === "respectGoal") return posNum(value, 0);
+    if (key === "warHoldSeconds") return value === 90 ? 90 : DEFAULT_THRESHOLDS.warHoldSeconds;
+    return posNum(value, DEFAULT_THRESHOLDS[key]);
+  }
+  function thresholdsFromAreaRows(rows) {
+    const next = { ...DEFAULT_THRESHOLDS };
+    for (const row of rows) {
+      if (!row || typeof row.settings !== "object" || row.settings == null) continue;
+      for (const key of Object.keys(THRESHOLD_AREAS)) {
+        if (THRESHOLD_AREAS[key] !== row.area) continue;
+        next[key] = readKey(key, row.settings[key]);
+      }
+    }
+    return next;
+  }
+
+  // ../../web/src/features/faction/ocCprRule.ts
+  function isTieredMode(t) {
+    return t.ocCprMode === 1;
+  }
+  function asTierLevel(level) {
+    return typeof level === "number" && OC_TIER_LEVELS.includes(level) ? level : null;
+  }
+  function tierKey(level, part) {
+    return `ocTier${level}${part}`;
+  }
+  function tierBars(level, t) {
+    return {
+      high: t[tierKey(level, "High")] || t.ocCprHigh,
+      low: t[tierKey(level, "Low")] || t.ocCprLow,
+      off: t[tierKey(level, "Off")] === 1
+    };
+  }
+  function levelBars(level, t) {
+    const tier = asTierLevel(level);
+    if (!isTieredMode(t) || tier == null) {
+      return { high: t.ocCprHigh, low: t.ocCprLow, tiered: false, off: false };
+    }
+    return { ...tierBars(tier, t), tiered: true };
+  }
+  function requiredCpr(level, weight, t) {
+    const bars2 = levelBars(level, t);
+    if (bars2.off) return null;
+    const heavy = weight > t.ocWeightBreak;
+    return {
+      required: heavy ? bars2.high : bars2.low,
+      rule: bars2.tiered ? `T${level} ${heavy ? "heavy" : "light"}-role rule` : null
+    };
+  }
+
+  // ../../web/src/features/faction/ocFlags.ts
+  var DAY_SECS = 86400;
+  function lowPassRateFlags(crimes, threshold) {
+    if (!(threshold > 0)) return [];
+    const out = [];
+    for (const c of crimes) {
+      for (const s of c.slots) {
+        if (s.userId != null && s.userId > 0 && s.passRate != null && s.passRate < threshold) {
+          out.push({
+            userId: s.userId,
+            crime: c.name ?? "Organized crime",
+            crimeId: c.id ?? null,
+            passRate: s.passRate
+          });
+        }
+      }
+    }
+    return out;
+  }
+  function ocInactiveFlags(career, days, now, activeOcMembers) {
+    if (!(days > 0)) return [];
+    const cutoff = now - days * DAY_SECS;
+    return career.filter(
+      (r) => r.inRoster && !activeOcMembers?.has(r.playerId) && (r.lastCrimeAt == null || r.lastCrimeAt < cutoff)
+    ).map((r) => ({
+      playerId: r.playerId,
+      name: r.name,
+      lastCrimeAt: r.lastCrimeAt,
+      daysSince: r.lastCrimeAt == null ? null : Math.floor((now - r.lastCrimeAt) / DAY_SECS)
+    }));
+  }
+  function distinctFlaggedMembers(flags) {
+    return new Set(flags.map((f) => f.userId)).size;
+  }
+  function cprBelowWeightFlags(crimes, weightOf, opts) {
+    const ruleFor = typeof opts === "function" ? opts : (_level, weight) => ({ required: weight > opts.breakpoint ? opts.high : opts.low, rule: null });
+    const out = [];
+    for (const c of crimes) {
+      for (const s of c.slots) {
+        if (s.userId == null || s.userId <= 0 || s.passRate == null) continue;
+        const weight = weightOf(c.name, s.position);
+        if (weight == null) continue;
+        const need = ruleFor(c.difficulty ?? null, weight);
+        if (need == null) continue;
+        const required = need.required;
+        if (s.passRate < required) {
+          out.push({
+            ...need.rule ? { rule: need.rule } : {},
+            userId: s.userId,
+            crime: c.name ?? "Organized crime",
+            crimeId: c.id ?? null,
+            position: s.position ?? "",
+            cpr: s.passRate,
+            weight,
+            required
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  // ../../web/src/features/faction/ocSummary.ts
+  function expiringSoonList(withReadiness, now, expiringHours) {
+    return expiringSoonFrom(
+      withReadiness.map((x) => ({ crime: x.crime, open: x.r.openSlots })),
+      now,
+      expiringHours
+    );
+  }
+  function expiringSoonFrom(entries, now, expiringHours) {
+    const expirySoon = expiringHours * 3600;
+    return entries.filter(
+      (x) => x.open > 0 && x.crime.expiredAt != null && x.crime.expiredAt > now && x.crime.expiredAt - now <= expirySoon
+    ).map((x) => ({
+      key: String(x.crime.id ?? x.crime.name ?? ""),
+      crimeId: x.crime.id ?? null,
+      crime: x.crime.name ?? "Organized crime",
+      level: x.crime.difficulty,
+      open: x.open,
+      inSecs: x.crime.expiredAt - now
+    })).sort((a, b) => a.inSecs - b.inSecs);
+  }
+  function atRiskList(withReadiness) {
+    return withReadiness.flatMap(
+      (x) => x.r.predicted.filter((b) => b.reason !== "missing item").map((b) => ({
+        key: `${x.crime.id ?? x.crime.name}-${b.userId}`,
+        userId: b.userId,
+        member: b.name,
+        reason: b.reason,
+        crime: x.crime.name ?? "Organized crime",
+        crimeId: x.crime.id ?? null
+      }))
+    );
+  }
+
+  // ../../web/src/features/faction/ocPlannerModel.ts
+  function ocPassRateFloor(t) {
+    return t.ocPassRateOff === 1 ? 0 : t.ocPassRate;
+  }
+  function ocInactiveWindow(t) {
+    return t.ocInactiveOff === 1 ? 0 : t.ocInactiveDays;
+  }
+
+  // ../../supabase/functions/_shared/flightTimes.ts
+  var FLIGHT_COUNTRIES_BASE = {
+    mex: { name: "Mexico", flightMinutes: 18, flightTimes: { standard: 26, airstrip: 18, private: 13, business: 8 }, flagCode: "MX" },
+    cay: { name: "Cayman Islands", flightMinutes: 25, flightTimes: { standard: 35, airstrip: 25, private: 18, business: 11 }, flagCode: "KY" },
+    can: { name: "Canada", flightMinutes: 29, flightTimes: { standard: 41, airstrip: 29, private: 20, business: 12 }, flagCode: "CA" },
+    haw: { name: "Hawaii", flightMinutes: 94, flightTimes: { standard: 134, airstrip: 94, private: 67, business: 40 }, flagCode: "US" },
+    uni: { name: "United Kingdom", flightMinutes: 111, flightTimes: { standard: 159, airstrip: 111, private: 80, business: 48 }, flagCode: "GB" },
+    arg: { name: "Argentina", flightMinutes: 117, flightTimes: { standard: 167, airstrip: 117, private: 83, business: 50 }, flagCode: "AR" },
+    swi: { name: "Switzerland", flightMinutes: 123, flightTimes: { standard: 175, airstrip: 123, private: 88, business: 53 }, flagCode: "CH" },
+    jap: { name: "Japan", flightMinutes: 158, flightTimes: { standard: 225, airstrip: 158, private: 113, business: 68 }, flagCode: "JP" },
+    chi: { name: "China", flightMinutes: 169, flightTimes: { standard: 242, airstrip: 169, private: 121, business: 72 }, flagCode: "CN" },
+    uae: { name: "UAE", flightMinutes: 190, flightTimes: { standard: 271, airstrip: 190, private: 136, business: 81 }, flagCode: "AE" },
+    sou: { name: "South Africa", flightMinutes: 208, flightTimes: { standard: 297, airstrip: 208, private: 149, business: 89 }, flagCode: "ZA" }
+  };
+  var FLIGHT_TIME_FACTOR = 1 - 0.0526;
+  var cutMinutes = (m) => Math.round(m * FLIGHT_TIME_FACTOR);
+  var COUNTRY_NAMES = Object.fromEntries(
+    Object.entries(FLIGHT_COUNTRIES_BASE).map(([code, c]) => [code, c.name])
+  );
+
+  // ../../web/src/api/travel.ts
+  var FLIGHT_MINUTES = Object.fromEntries(
+    Object.entries(FLIGHT_COUNTRIES_BASE).map(([code, c]) => [code, c.flightTimes])
+  );
+  var NAME_TO_CODE = Object.fromEntries(
+    Object.entries(COUNTRY_NAMES).map(([code, name]) => [name.toLowerCase(), code])
+  );
+  function countryCodeFor(country) {
+    if (!country) return null;
+    const k = country.trim().toLowerCase();
+    if (k in FLIGHT_MINUTES) return k;
+    return NAME_TO_CODE[k] ?? null;
+  }
+  function flightLegSeconds(country, method = "standard") {
+    const code = countryCodeFor(country);
+    if (!code) return null;
+    return Math.round(FLIGHT_MINUTES[code][method] * 60 * FLIGHT_TIME_FACTOR);
+  }
+  var FLIGHT_COUNTRIES = Object.entries(FLIGHT_MINUTES).map(([code, t]) => ({
+    code,
+    name: COUNTRY_NAMES[code] ?? code.toUpperCase(),
+    standard: cutMinutes(t.standard),
+    airstrip: cutMinutes(t.airstrip),
+    private: cutMinutes(t.private),
+    business: cutMinutes(t.business)
+  })).sort((a, b) => a.standard - b.standard);
+
+  // ../../web/src/features/faction/ocReadiness.ts
+  function predictSlot(info, readyAt, complete, now) {
+    const r = info.readiness;
+    const neutral = r ? { label: r.label, tone: r.tone, blocking: false, kind: null } : { label: "—", tone: "other", blocking: false, kind: null };
+    if (!r) return neutral;
+    if (r.available) return neutral;
+    if (complete) return { label: r.label, tone: r.tone, blocking: true, kind: "now" };
+    if (r.category === "hospital" || r.category === "jail") {
+      if (r.releaseAt == null || readyAt == null) return neutral;
+      if (r.releaseAt <= readyAt) {
+        const secs = r.releaseAt - now;
+        return { label: secs > 0 ? `Out in ${formatDuration2(secs)}` : "Out", tone: "ready", blocking: false, kind: null };
+      }
+      return { label: `Out ${formatDuration2(r.releaseAt - readyAt)} late`, tone: "atrisk", blocking: true, kind: "predicted" };
+    }
+    const t = info.travel;
+    let eta = null;
+    if (t) {
+      if (r.category === "traveling" && t.inFlight && t.landingAt != null) {
+        eta = r.homebound ? t.landingAt : t.legSecs != null ? t.landingAt + t.legSecs : null;
+      } else if (r.category === "abroad" && t.recentSecs != null) {
+        eta = now + t.recentSecs;
+      }
+    }
+    if (eta == null) {
+      const leg = flightLegSeconds(r.country ?? null, "standard");
+      if (leg != null) {
+        if (r.category === "abroad") eta = now + leg;
+        else if (r.category === "traveling" && !r.homebound) eta = now + 2 * leg;
+      }
+    }
+    if (eta == null || readyAt == null) return neutral;
+    if (eta <= readyAt) {
+      if (r.category === "traveling" && r.homebound) {
+        const secs = eta - now;
+        return { label: secs > 0 ? `Lands in ${formatDuration2(secs)}` : "Landing", tone: "ready", blocking: false, kind: null };
+      }
+      return neutral;
+    }
+    return { label: `Back ${formatDuration2(eta - readyAt)} late`, tone: "atrisk", blocking: true, kind: "predicted" };
+  }
+  function ocReadiness(crime, memberOf, now = Math.floor(Date.now() / 1e3)) {
+    const filled = crime.slots.filter((s) => s.userId != null);
+    const openSlots = crime.slots.length - filled.length;
+    const complete = crime.slots.length > 0 && openSlots === 0 && filled.every((s) => (s.progress ?? 0) >= 100);
+    const readyIn = crime.readyAt != null && crime.readyAt > now ? crime.readyAt - now : null;
+    const nowBlockers = [];
+    const predicted = [];
+    if (openSlots === 0) {
+      for (const s of filled) {
+        const userId = s.userId;
+        const info = memberOf(userId);
+        const nowReasons = [];
+        const predictedReasons = [];
+        const p = predictSlot(info, crime.readyAt, complete, now);
+        if (p.blocking && p.kind === "now") nowReasons.push(p.label);
+        else if (p.blocking && p.kind === "predicted") predictedReasons.push(p.label);
+        if (userId > 0 && s.itemRequirement && !s.itemRequirement.isAvailable) {
+          (complete ? nowReasons : predictedReasons).push("missing item");
+        }
+        if (nowReasons.length > 0) {
+          nowBlockers.push({ userId, name: info.name, reason: nowReasons.join(", "), kind: "now" });
+        } else if (predictedReasons.length > 0) {
+          predicted.push({ userId, name: info.name, reason: predictedReasons.join(", "), kind: "predicted" });
+        }
+      }
+    }
+    let tone;
+    let label;
+    if (openSlots > 0) {
+      tone = "recruiting";
+      label = `${openSlots} open slot${openSlots === 1 ? "" : "s"}`;
+    } else if (complete && nowBlockers.length > 0) {
+      tone = "blocked";
+      label = nowBlockers.length === 1 ? `Held up by ${nowBlockers[0].name}` : `Held up (${nowBlockers.length})`;
+    } else if (complete) {
+      tone = "ready";
+      label = "Ready to start";
+    } else {
+      tone = "planning";
+      label = readyIn != null ? `Ready in ${formatDuration2(readyIn)}` : "Planning";
+    }
+    return { openSlots, complete, readyIn, nowBlockers, predicted, tone, label };
+  }
+
+  // ../../web/src/features/faction/ocWeights.ts
+  var norm2 = ocNameKey;
+  var OC_ROLE_WEIGHTS = {
+    "First Aid and Abet": [
+      { role: "Pickpocket", weight: 43.2 },
+      { role: "Decoy", weight: 30.7 },
+      { role: "Picklock", weight: 26 }
+    ],
+    "Mob Mentality": [
+      { role: "Looter 1", weight: 34 },
+      { role: "Looter 2", weight: 26.5 },
+      { role: "Looter 4", weight: 21.2 },
+      { role: "Looter 3", weight: 18.4 }
+    ],
+    "Pet Project": [
+      { role: "Picklock", weight: 36.4 },
+      { role: "Muscle", weight: 32.6 },
+      { role: "Kidnapper", weight: 30.9 }
+    ],
+    "Thou Shalt Not Steal": [
+      { role: "Picklock", weight: 49.7 },
+      { role: "Pickpocket", weight: 37.9 },
+      { role: "Thief", weight: 12.4 }
+    ],
+    // Torn lowercases the connective ("if") — keep it verbatim so name matching lines up.
+    "Cash Me if You Can": [
+      { role: "Thief 1", weight: 54.2 },
+      { role: "Thief 2", weight: 28 },
+      { role: "Lookout", weight: 17.8 }
+    ],
+    "Best of the Lot": [
+      { role: "Muscle", weight: 43.7 },
+      { role: "Picklock", weight: 20.7 },
+      { role: "Car Thief", weight: 19.5 },
+      { role: "Imitator", weight: 16.1 }
+    ],
+    "Smoke and Wing Mirrors": [
+      { role: "Car Thief", weight: 50.9 },
+      { role: "Imitator", weight: 27.1 },
+      { role: "Hustler 2", weight: 13 },
+      { role: "Hustler 1", weight: 9 }
+    ],
+    "Market Forces": [
+      { role: "Enforcer", weight: 29.4 },
+      { role: "Negotiator", weight: 27.2 },
+      { role: "Muscle", weight: 22.5 },
+      { role: "Lookout", weight: 16.4 },
+      { role: "Arsonist", weight: 4.5 }
+    ],
+    "Gaslight the Way": [
+      { role: "Imitator 3", weight: 41.3 },
+      { role: "Imitator 2", weight: 27.5 },
+      { role: "Looter 3", weight: 12.4 },
+      { role: "Imitator 1", weight: 9.4 },
+      { role: "Looter 1", weight: 9.4 },
+      { role: "Looter 2", weight: 0 }
+    ],
+    "Snow Blind": [
+      { role: "Hustler", weight: 48.4 },
+      { role: "Imitator", weight: 34.6 },
+      { role: "Muscle 1", weight: 8.5 },
+      { role: "Muscle 2", weight: 8.5 }
+    ],
+    "Plucking the Lotus Petal": [
+      { role: "Muscle", weight: 47.9 },
+      { role: "Robber 2", weight: 23.7 },
+      { role: "Hustler", weight: 14.4 },
+      { role: "Robber 1", weight: 14 }
+    ],
+    "Stage Fright": [
+      { role: "Sniper", weight: 46.3 },
+      { role: "Muscle 1", weight: 20 },
+      { role: "Enforcer", weight: 15.7 },
+      { role: "Muscle 3", weight: 9.2 },
+      { role: "Lookout", weight: 6.2 },
+      { role: "Muscle 2", weight: 2.7 }
+    ],
+    // Torn spells it with an accent ("Ángels") — keep it verbatim so name matching lines up.
+    "Guardian Ángels": [
+      { role: "Hustler", weight: 42.1 },
+      { role: "Engineer", weight: 30.5 },
+      { role: "Enforcer", weight: 27.4 }
+    ],
+    "Counter Offer": [
+      { role: "Robber", weight: 35.9 },
+      { role: "Engineer", weight: 28.4 },
+      { role: "Picklock", weight: 16.5 },
+      { role: "Hacker", weight: 12.1 },
+      { role: "Looter", weight: 7 }
+    ],
+    "No Reserve": [
+      { role: "Techie", weight: 38.4 },
+      { role: "Engineer", weight: 31.1 },
+      { role: "Car Thief", weight: 30.5 }
+    ],
+    "Honey Trap": [
+      { role: "Muscle 2", weight: 42.2 },
+      { role: "Muscle 1", weight: 30.9 },
+      { role: "Enforcer", weight: 27 }
+    ],
+    "Bidding War": [
+      { role: "Robber 3", weight: 31.7 },
+      { role: "Robber 2", weight: 22.9 },
+      { role: "Bomber 2", weight: 18 },
+      { role: "Driver", weight: 12.5 },
+      { role: "Bomber 1", weight: 7.8 },
+      { role: "Robber 1", weight: 7.1 }
+    ],
+    "Leave No Trace": [
+      { role: "Imitator", weight: 36.9 },
+      { role: "Negotiator", weight: 34.1 },
+      { role: "Techie", weight: 29 }
+    ],
+    "Dish It Out": [
+      { role: "Assassin", weight: 37.3 },
+      { role: "Muscle", weight: 25.2 },
+      { role: "Saboteur 1", weight: 14.6 },
+      { role: "Engineer", weight: 13.9 },
+      { role: "Saboteur 2", weight: 8.9 }
+    ],
+    "Sneaky Git Grab": [
+      { role: "Pickpocket", weight: 50.8 },
+      { role: "Imitator", weight: 17.5 },
+      { role: "Techie", weight: 17.1 },
+      { role: "Hacker", weight: 14.5 }
+    ],
+    "Blast from the Past": [
+      { role: "Muscle", weight: 34.6 },
+      { role: "Engineer", weight: 24 },
+      { role: "Bomber", weight: 15.6 },
+      { role: "Hacker", weight: 12.1 },
+      { role: "Picklock 1", weight: 10.8 },
+      { role: "Picklock 2", weight: 2.9 }
+    ],
+    "Window of Opportunity": [
+      { role: "Looter 2", weight: 25.8 },
+      { role: "Muscle 1", weight: 23.1 },
+      { role: "Looter 1", weight: 19.5 },
+      { role: "Muscle 2", weight: 17 },
+      { role: "Engineer", weight: 14.6 }
+    ],
+    "Break the Bank": [
+      { role: "Muscle 3", weight: 31.7 },
+      { role: "Thief 2", weight: 29.1 },
+      { role: "Muscle 1", weight: 13.5 },
+      { role: "Robber", weight: 12.7 },
+      { role: "Muscle 2", weight: 10.1 },
+      { role: "Thief 1", weight: 2.9 }
+    ],
+    "Clinical Precision": [
+      { role: "Imitator", weight: 43.3 },
+      { role: "Cleaner", weight: 21.7 },
+      { role: "Cat Burglar", weight: 18.9 },
+      { role: "Assassin", weight: 16.1 }
+    ],
+    "Stacking the Deck": [
+      { role: "Imitator", weight: 48.2 },
+      { role: "Hacker", weight: 25.4 },
+      { role: "Cat Burglar", weight: 23.4 },
+      { role: "Driver", weight: 3 }
+    ],
+    "Manifest Cruelty": [
+      { role: "Reviver", weight: 46.3 },
+      { role: "Interrogator", weight: 23.5 },
+      { role: "Hacker", weight: 16.3 },
+      { role: "Cat Burglar", weight: 13.9 }
+    ],
+    "Ace in the Hole": [
+      { role: "Hacker", weight: 28.3 },
+      { role: "Muscle 2", weight: 24.7 },
+      { role: "Imitator", weight: 21.1 },
+      { role: "Muscle 1", weight: 18.3 },
+      { role: "Driver", weight: 7.6 }
+    ],
+    "Gone Fission": [
+      { role: "Hijacker", weight: 24.9 },
+      { role: "Imitator", weight: 24.9 },
+      { role: "Bomber", weight: 18 },
+      { role: "Pickpocket", weight: 16.5 },
+      { role: "Engineer", weight: 15.6 }
+    ],
+    "Crane Reaction": [
+      { role: "Sniper", weight: 40.7 },
+      { role: "Lookout", weight: 16.6 },
+      { role: "Bomber", weight: 15.9 },
+      { role: "Muscle 1", weight: 10.7 },
+      { role: "Engineer", weight: 8.3 },
+      { role: "Muscle 2", weight: 7.8 }
+    ]
+  };
+  var INDEX = /* @__PURE__ */ new Map();
+  for (const [crime, roles] of Object.entries(OC_ROLE_WEIGHTS)) {
+    const m = /* @__PURE__ */ new Map();
+    for (const r of roles) m.set(norm2(r.role), r.weight);
+    INDEX.set(norm2(crime), m);
+  }
+  function roleWeight(crimeName, position) {
+    if (!crimeName || !position) return null;
+    const roles = INDEX.get(norm2(crimeName));
+    if (!roles) return null;
+    return roles.get(norm2(position)) ?? null;
+  }
+
+  // ../../web/src/features/faction/warReadinessModel.ts
+  function warReadiness(members, now) {
+    const c = { ready: 0, hospital: 0, away: 0, jail: 0, other: 0, total: 0, soonestOut: null };
+    for (const m of members) {
+      c.total++;
+      const s = (m.state ?? "").toLowerCase();
+      if (!s || s === "okay") c.ready++;
+      else if (s === "hospital") {
+        c.hospital++;
+        if (m.stateUntil && m.stateUntil > now && (c.soonestOut == null || m.stateUntil < c.soonestOut)) {
+          c.soonestOut = m.stateUntil;
+        }
+      } else if (s === "traveling" || s === "abroad") c.away++;
+      else if (s === "jail") c.jail++;
+      else c.other++;
+    }
+    return c;
+  }
+
+  // src/model/war.ts
+  function factionIdFrom(basic) {
+    return num(obj(obj(basic).basic).id) ?? num(obj(basic).ID) ?? null;
+  }
+  function rankedWar(wars, ourId) {
+    const r = obj(obj(obj(wars).wars).ranked);
+    const start2 = num(r.start);
+    if (start2 == null) return null;
+    const factions = Array.isArray(r.factions) ? r.factions.map((f) => obj(f)) : Object.entries(obj(r.factions)).map(([id, f]) => ({ id: Number(id), ...obj(f) }));
+    if (factions.length < 2) return null;
+    const sides = factions.map((f) => ({ id: num(f.id) ?? 0, name: str(f.name) ?? "Faction", score: num(f.score) ?? 0 }));
+    const usIdx = ourId != null ? Math.max(0, sides.findIndex((s) => s.id === ourId)) : 0;
+    const end = num(r.end);
+    return {
+      start: start2,
+      end: end && end > 0 ? end : null,
+      target: num(r.target),
+      us: sides[usIdx],
+      them: sides[usIdx === 0 ? 1 : 0],
+      winner: num(r.winner)
+    };
+  }
+
+  // src/model/highlights.ts
+  function liveMembers(raw) {
+    const root = asObject(raw);
+    return asRows(root.members ?? {}).map((m) => {
+      const last = asObject(m.last_action);
+      const status = asObject(m.status);
+      return {
+        id: oNum(m.id),
+        name: oStr(m.name),
+        level: oNum(m.level),
+        role: oStr(m.position),
+        daysInFaction: oNum(m.days_in_faction),
+        onlineStatus: onlineStatusOf(last),
+        lastActionRelative: oStr(last.relative),
+        lastActionTimestamp: oNum(last.timestamp),
+        state: oStr(status.state) ?? "Okay",
+        stateDescription: oStr(status.description),
+        stateUntil: oNum(status.until),
+        planeImageType: oStr(status.plane_image_type)
+      };
+    });
+  }
+  var list = (v) => Array.isArray(v) ? v.map(obj) : [];
+  var plural = (n, one, many = `${one}s`) => n === 1 ? one : many;
+  var names = (all) => all.slice(0, 3).join(", ") + (all.length > 3 ? ", …" : "");
+  function lifecycleRows(server, lastSeen) {
+    return list(server.flagged).map((m) => {
+      const id = num(m.id) ?? 0;
+      const selectable = list(m.flags).map((f) => ({
+        type: String(f.type),
+        label: str(f.label) ?? String(f.type),
+        ...f.back === true ? { overAt: 1 } : {},
+        timing: { critical: f.critical === true, startedMs: 0, sinceMs: 0, excusesAtMs: null, timesBroken: 0 }
+      }));
+      return {
+        score: { id, name: str(m.name) ?? `#${id}`, lastActionTs: lastSeen.get(id) ?? null },
+        selectable,
+        isRepeatOffender: m.repeat === true
+      };
+    });
+  }
+  var flagInfo = (l) => `${l.flag.label}${l.back ? " · back since" : ""}${l.tier ? ` · ${l.tier === "critical" ? "Critical" : "Warning"}` : ""}`;
+  function memberLines(server, lastSeen) {
+    const recruits = list(server.recruits).map((r) => ({
+      id: num(r.id) ?? 0,
+      name: str(r.name) ?? "member",
+      left: Array.isArray(r.left) ? r.left.map(String) : []
+    }));
+    const split = splitHighlightFlags(lifecycleRows(server, lastSeen), new Set(recruits.map((r) => r.id)));
+    const ready = list(server.ready).map((r) => ({ id: num(r.id), name: str(r.name) ?? "member" }));
+    const pending = num(server.pending_exemptions) ?? 0;
+    const out = [];
+    if (split.critical.length > 0) {
+      const first = split.critical[0];
+      out.push({
+        key: "critical",
+        count: split.critical.length,
+        title: "Critical: inactive again",
+        detail: split.critical.length === 1 ? `${first.name}, ${first.flag.label.replace(/^N/, "n")}. Stays until you decide` : `${names(split.critical.map((l) => l.name))}. They stay until you decide`,
+        tone: "red",
+        rows: split.critical.map((l) => ({ id: l.id, name: l.name, info: flagInfo(l) }))
+      });
+    }
+    if (ready.length > 0) {
+      out.push({
+        key: "ready",
+        count: ready.length,
+        title: "Ready to promote",
+        detail: ready.length === 1 ? "Finished everything asked of them" : "They finished everything asked of them",
+        tone: "green",
+        rows: ready.map((r) => ({ ...r, info: "everything done" }))
+      });
+    }
+    if (recruits.length > 0) {
+      out.push({
+        key: "recruits",
+        count: recruits.length,
+        title: "Recruit steps unfinished",
+        detail: recruits.length === 1 ? `${recruits[0].name}, ${recruits[0].left.length} ${plural(recruits[0].left.length, "step")} left` : names(recruits.map((r) => r.name)),
+        tone: "amber",
+        rows: recruits.map((r) => ({ id: r.id, name: r.name, info: r.left.join(", ") }))
+      });
+    }
+    if (split.inTorn.length > 0) {
+      out.push({
+        key: "inTorn",
+        count: split.inTorn.length,
+        title: plural(split.inTorn.length, "Rule flag"),
+        detail: inTornSummary(split.inTorn),
+        tone: "amber",
+        rows: split.inTorn.map((l) => ({ id: l.id, name: l.name, info: flagInfo(l) }))
+      });
+    }
+    if (split.outside.length > 0) {
+      out.push({
+        key: "outside",
+        count: split.outside.length,
+        title: "Required Integrations not done",
+        detail: outsideSummary(split.outside),
+        tone: "blue",
+        rows: split.outside.map((l) => ({
+          id: l.id,
+          name: l.name,
+          info: ["overseer", "yata", "discord", "ffscouter"].filter((k) => l[k]).map((k) => `${OUTSIDE_LABEL[k]}: ${outsideCell(l[k]).toLowerCase()}`).join(" · ")
+        }))
+      });
+    }
+    if (pending > 0) {
+      out.push({ key: "exemptions", count: pending, title: plural(pending, "Exemption request"), detail: "Waiting for leadership", tone: "amber", rows: [] });
+    }
+    return out;
+  }
+  var asSignals = (groups) => groups.map((g) => ({ ...g, rows: [] }));
+  function groupLine(key, title, groups) {
+    const signals = asSignals(groups);
+    const count = signalTotal(signals);
+    if (count === 0) return null;
+    return {
+      key,
+      count,
+      title,
+      detail: signalSummary(signals),
+      tone: worstTone(signals),
+      rows: groups.flatMap((g) => g.rows.map((r) => ({ ...r, group: g.label })))
+    };
+  }
+  function ocLine(i, members, server) {
+    const data = parseFactionOcData(obj(i.crimes));
+    if (data.unreadable) return null;
+    const now = Math.floor(i.nowMs / 1e3);
+    const t = thresholdsFromAreaRows(server.area_settings ?? []);
+    const byId = new Map(members.filter((m) => m.id != null).map((m) => [m.id, m]));
+    const nameOf = (id) => byId.get(id)?.name ?? `#${id}`;
+    const exempt = new Set((Array.isArray(server.oc_exempt) ? server.oc_exempt : []).map(Number));
+    const passes = (id) => !exempt.has(id);
+    const memberOf = (id) => {
+      const m = byId.get(id);
+      return { name: nameOf(id), level: m?.level ?? null, readiness: m ? memberReadiness(m) : void 0, travel: null };
+    };
+    const withReadiness = data.crimes.map((crime) => ({ crime, r: ocReadiness(crime, memberOf, now) }));
+    const held = withReadiness.filter((x) => x.r.tone === "blocked");
+    const missing = data.crimes.flatMap((c) => c.slots.filter((s) => s.userId != null && s.userId > 0 && s.itemRequirement && !s.itemRequirement.isAvailable).map((s) => ({ id: s.userId, name: nameOf(s.userId), info: `missing an item · ${c.name ?? "Organized crime"}` })));
+    const risk = atRiskList(withReadiness);
+    const expiring = expiringSoonList(withReadiness, now, t.expiringHours);
+    const low = lowPassRateFlags(data.crimes, ocPassRateFloor(t)).filter((f) => passes(f.userId));
+    const cpr = cprBelowWeightFlags(data.crimes, roleWeight, (level, weight) => requiredCpr(level, weight, t)).filter((f) => passes(f.userId));
+    const last = Array.isArray(server.last_crimes) ? new Map(list(server.last_crimes).map((r) => [num(r.player_id), num(r.last_crime_at)])) : null;
+    const idle = last && last.size > 0 && members.length > 0 ? ocInactiveFlags(
+      [...byId].map(([playerId, m]) => ({ playerId, name: m.name, inRoster: true, lastCrimeAt: last.get(playerId) ?? null })),
+      ocInactiveWindow(t),
+      now,
+      new Set(data.byMember.keys())
+    ).filter((f) => passes(f.playerId)) : [];
+    return groupLine("oc", "OC Planner", [
+      {
+        key: "heldUp",
+        label: "held up",
+        tone: "blocked",
+        count: held.length,
+        rows: held.map((x) => ({
+          id: null,
+          name: x.crime.name ?? "Organized crime",
+          info: `waiting on ${x.r.nowBlockers.map((b) => `${b.name} (${b.reason})`).join(", ") || "somebody"}`
+        }))
+      },
+      { key: "missingItems", label: plural(missing.length, "missing item"), tone: "blocked", count: missing.length, rows: missing },
+      {
+        key: "atRisk",
+        label: "at risk",
+        tone: "atrisk",
+        count: risk.length,
+        rows: risk.map((r) => ({ id: r.userId, name: r.member ?? `#${r.userId}`, info: `${r.reason} · ${r.crime}` }))
+      },
+      {
+        key: "expiringSoon",
+        label: "expiring soon",
+        tone: "recruiting",
+        count: expiring.length,
+        rows: expiring.map((e) => ({ id: null, name: e.crime, info: `${e.open} open · expires in ${formatDuration(e.inSecs)}` }))
+      },
+      {
+        key: "lowPassRate",
+        label: "below pass rate",
+        tone: "atrisk",
+        count: distinctFlaggedMembers(low),
+        rows: low.map((f) => ({ id: f.userId, name: nameOf(f.userId), info: `${f.passRate}% · ${f.crime}` }))
+      },
+      {
+        key: "ocInactive",
+        label: "OC-inactive",
+        tone: "atrisk",
+        count: idle.length,
+        rows: idle.map((f) => ({ id: f.playerId, name: f.name ?? `#${f.playerId}`, info: f.daysSince == null ? "never in an OC" : `${f.daysSince}d since last OC` }))
+      },
+      {
+        key: "cprBelowWeight",
+        label: "below req CPR",
+        tone: "atrisk",
+        count: distinctFlaggedMembers(cpr),
+        rows: cpr.map((f) => ({ id: f.userId, name: nameOf(f.userId), info: `${f.cpr}% (needs ${f.required}%) · ${f.crime} ${f.position}` }))
+      }
+    ]);
+  }
+  function bankLine(queue) {
+    const reqs = queue.requests;
+    if (reqs.length === 0) return null;
+    const open = reqs.filter((r) => r.status === "open").length;
+    return {
+      key: "banking",
+      count: reqs.length,
+      title: plural(reqs.length, "Bank request"),
+      detail: [open > 0 && `${open} unclaimed`, `${shortMoney(reqs.reduce((n, r) => n + r.owed, 0))} pending`].filter(Boolean).join(" · "),
+      tone: "amber",
+      rows: reqs.map((r) => ({
+        id: r.playerId,
+        name: r.playerName,
+        info: `$${formatNumber(r.owed)} · ${r.status === "open" ? "unclaimed" : `claimed by ${r.claimedBy ?? "a banker"}`}`
+      }))
+    };
+  }
+  function chainLine(server) {
+    const chain = obj(server.chain);
+    const rows = list(chain.rows);
+    if (rows.length === 0) return null;
+    const count = (g) => rows.filter((r) => r.group === g).length;
+    return {
+      key: "chains",
+      count: rows.length,
+      title: "Chain event",
+      detail: `${str(chain.title) ?? "Last chain"} · ${[["silent", "Silent"], ["low", "Low"]].filter(([g]) => count(g) > 0).map(([g, label]) => `${count(g)} ${label}`).join(" · ")}`,
+      tone: "amber",
+      rows: rows.map((r) => ({
+        id: num(r.id),
+        name: str(r.name) ?? `#${num(r.id)}`,
+        info: `online ${formatDuration(num(r.active_sec) ?? 0)} · ${num(r.attacks) ?? 0} hits`,
+        group: r.group === "silent" ? "Silent" : "Low"
+      }))
+    };
+  }
+  function warLine(i, members) {
+    const now = Math.floor(i.nowMs / 1e3);
+    const war = rankedWar(i.wars, i.factionId);
+    if (!war || war.start > now || war.end != null && war.end <= now || members.length === 0) return null;
+    const r = warReadiness(members, now);
+    const away = members.filter((m) => m.state.toLowerCase() !== "okay");
+    if (away.length === 0) return null;
+    return {
+      key: "war",
+      count: r.total - r.ready,
+      title: "Ranked war active",
+      detail: `not ready · ${r.ready}/${r.total} ready`,
+      tone: "red",
+      rows: away.map((m) => ({
+        id: m.id,
+        name: m.name ?? `#${m.id}`,
+        info: m.stateUntil != null && m.stateUntil > now ? `${m.state} · out in ${formatDuration(m.stateUntil - now)}` : m.stateDescription ?? m.state
+      }))
+    };
+  }
+  function applicationLine(raw, nowMs) {
+    const now = Math.floor(nowMs / 1e3);
+    const apps = list(obj(raw).applications).filter((a) => (str(a.status) ?? "active").toLowerCase() === "active").map((a) => ({ user: obj(a.user), expires: num(a.expires) ?? num(a.valid_until) }));
+    if (apps.length === 0) return null;
+    const soon = apps.filter((a) => a.expires != null && a.expires > now && a.expires - now <= 86400).length;
+    return {
+      key: "recruiting",
+      count: apps.length,
+      title: plural(apps.length, "Application"),
+      detail: soon > 0 ? `${soon} expiring soon` : "Recruiting · waiting for an answer",
+      tone: "amber",
+      rows: apps.map((a) => ({
+        id: null,
+        // not a member yet: nothing to Write that Overseer could log
+        name: str(a.user.name) ?? "Applicant",
+        info: [num(a.user.level) != null && `Lvl ${num(a.user.level)}`, a.expires != null && a.expires > now && `expires in ${formatDuration(a.expires - now)}`].filter(Boolean).join(" · ")
+      }))
+    };
+  }
+  function armoryLine(items, server) {
+    const t = thresholdsFromAreaRows(server.area_settings ?? []);
+    const { low } = armoryBriefing(items, t.armoryLow, server.low_stock_rules ?? []);
+    if (low.length === 0) return null;
+    return {
+      key: "armory",
+      count: low.length,
+      title: "Armory",
+      detail: `${low.length} low on stock`,
+      tone: "red",
+      rows: low.map((it) => ({ id: null, name: it.name ?? `Item #${it.id}`, info: `${formatNumber(it.available)} usable of ${formatNumber(it.quantity)}` }))
+    };
+  }
+  function buildHighlights(i) {
+    const server = obj(i.server);
+    const members = liveMembers(i.members);
+    const lastSeen = new Map(members.map((m) => [m.id ?? 0, m.lastActionTimestamp]));
+    const memberRows = i.server == null ? [] : memberLines(server, lastSeen);
+    const faction = [
+      // Without the faction's own bars the OC line would flag people on the defaults.
+      i.crimes == null || i.server == null ? null : ocLine(i, members, server),
+      i.bankQueue?.canView ? bankLine(i.bankQueue) : null,
+      chainLine(server),
+      warLine(i, members),
+      i.applications == null ? null : applicationLine(i.applications, i.nowMs),
+      i.armory == null || i.server == null ? null : armoryLine(i.armory, server)
+    ].filter((l) => l != null);
+    const issues = {};
+    const stored = /* @__PURE__ */ new Set();
+    for (const m of list(server.flagged)) {
+      issues[num(m.id) ?? 0] = list(m.flags).map((f) => str(f.label) ?? String(f.type));
+      stored.add(num(m.id) ?? 0);
+    }
+    for (const r of list(server.recruits)) {
+      issues[num(r.id) ?? 0] = Array.isArray(r.left) ? r.left.map(String) : [];
+      stored.delete(num(r.id) ?? 0);
+    }
+    const jailed = members.filter((m) => m.state.toLowerCase() === "jail").length;
+    const joining = num(server.in_onboarding) ?? 0;
+    const missing = [];
+    if (i.server == null) missing.push("flags");
+    if (i.members == null) missing.push("members");
+    if (i.crimes == null) missing.push("OCs");
+    if (i.bankQueue == null) missing.push("bank requests");
+    if (i.wars == null) missing.push("the war");
+    return {
+      online: members.length > 0 ? { online: members.filter((m) => m.onlineStatus === "Online").length, total: members.length } : null,
+      members: memberRows,
+      faction,
+      note: [jailed > 0 && `${jailed} jailed`, joining > 0 && `${joining} in onboarding`].filter(Boolean).join(" · "),
+      issues,
+      roster: members.filter((m) => m.id != null && m.name).map((m) => ({ id: m.id, name: m.name })),
+      flagsAsOf: str(server.flags_as_of),
+      storedFlags: [...stored],
+      missing
+    };
+  }
+
+  // src/leaderReads.ts
+  var soft = (p) => p.catch(() => null);
+  async function armoryStock(d) {
+    const parts = await Promise.all(ARMORY_CATEGORIES.map(async (cat) => {
+      const pages = [];
+      for (let page = 0; page < 5; page++) {
+        const parsed = parseArmoryInventoryPage(
+          await d.torn(`/faction/inventory?cat=${cat}&limit=${ARMORY_PAGE_LIMIT}&offset=${page * ARMORY_PAGE_LIMIT}`),
+          cat
+        );
+        pages.push(parsed.items);
+        if (!parsed.next) break;
+      }
+      return mergeItems(pages);
+    }).map(soft));
+    return parts.every((p) => p == null) ? null : parts.flatMap((p) => p ?? []);
+  }
+  async function readHighlights(d, force) {
+    await d.guard();
+    return d.cached("highlights", 6e4, force, async () => {
+      const [server, queue, members, crimes, wars, basic, applications, armory] = await Promise.all([
+        soft(d.site("chain-watch", { action: "highlights" }).then((r) => obj(r).highlights ?? null)),
+        soft(d.site("member-bank", { action: "queue" })),
+        soft(d.torn("/faction/members")),
+        soft(d.torn("/faction/crimes")),
+        soft(d.torn("/faction/wars")),
+        soft(d.cached("war:basic", 36e5, false, () => d.torn("/faction/basic"))),
+        // Refused for a rank without Faction API Access: remembered, so it isn't asked again at once.
+        d.cached("hl:applications", 5 * 6e4, false, () => soft(d.torn("/faction/applications"))),
+        d.cached("hl:armory", 15 * 6e4, false, () => soft(armoryStock(d)))
+      ]);
+      const view = buildHighlights({
+        nowMs: Date.now(),
+        server,
+        bankQueue: queue == null ? null : parseBankQueue(queue),
+        members,
+        crimes,
+        wars,
+        applications,
+        armory,
+        factionId: factionIdFrom(basic)
+      });
+      return { ok: true, view };
+    });
+  }
+  async function readTemplates(d, force) {
+    await d.guard();
+    return d.cached("mail:templates", 5 * 6e4, force, async () => ({
+      ok: true,
+      set: parseTemplates(await d.site("chain-watch", { action: "templates" }))
+    }));
+  }
+  async function readMails(d, force) {
+    await d.guard();
+    return d.cached("mail:recent", 6e4, force, async () => ({
+      ok: true,
+      mails: parseMails(await d.site("chain-watch", { action: "mail_recent" }))
+    }));
+  }
+  async function reportMail(d, mail) {
+    await d.guard();
+    const m = obj(mail);
+    const res = obj(await d.site("chain-watch", {
+      action: "mail_log",
+      via: d.via,
+      member_id: Number(m.member_id),
+      template: typeof m.template === "string" ? m.template : null,
+      subject: String(m.subject ?? "").slice(0, 200),
+      body: String(m.body ?? "").slice(0, 1e4),
+      issues: Array.isArray(m.issues) ? m.issues.slice(0, 20) : []
+    }));
+    d.forget("mail:recent");
+    return { ok: true, at: typeof res.sent_at === "string" ? res.sent_at : (/* @__PURE__ */ new Date()).toISOString(), by: typeof res.by === "string" ? res.by : "you" };
+  }
+
+  // src/script/pages.ts
+  var CACHE_MAX_MS = 36e5;
+  function pageCache(api, now = () => Date.now()) {
+    const fresh = (c) => Object.fromEntries(Object.entries(c).filter(([, v]) => {
+      const age = now() - Number(v?.at);
+      return age >= 0 && age < CACHE_MAX_MS;
+    }));
+    const running = /* @__PURE__ */ new Map();
+    return {
+      async cached(key, ttlMs, force, read) {
+        const hit = fresh(api.loadCache())[key];
+        if (!force && hit && now() - hit.at < ttlMs) return hit.value;
+        const going = running.get(key);
+        if (going) return going;
+        const work = read().then((value) => {
+          api.saveCache({ ...fresh(api.loadCache()), [key]: { at: now(), value } });
+          return value;
+        }).finally(() => running.delete(key));
+        running.set(key, work);
+        return work;
+      },
+      forget(prefix) {
+        api.saveCache(Object.fromEntries(Object.entries(fresh(api.loadCache())).filter(([k]) => !k.startsWith(prefix))));
+      }
+    };
+  }
+  var extensionHere = () => document.documentElement.dataset.overseerExtension != null;
+  function start(api) {
+    if (!/^\/(factions|messages)\.php$/.test(location.pathname)) return;
+    const deps = {
+      via: "script",
+      guard: async () => {
+        if (api.canLead() !== true) throw new Error("Command is for faction leadership.");
+      },
+      torn: api.torn,
+      site: api.site,
+      ...pageCache(api)
+    };
+    const answer = (m) => {
+      if (m.type === "highlights") return readHighlights(deps, m.force === true);
+      if (m.type === "templates") return readTemplates(deps, m.force === true);
+      if (m.type === "mails") return readMails(deps, m.force === true);
+      if (m.type === "mailLog") return reportMail(deps, m.mail);
+      return Promise.reject(new Error("Not in the Overseer Script."));
+    };
+    setHost({
+      send: answer,
+      get: async (keys) => Object.fromEntries(keys.map((k) => [k, api.get(k)])),
+      set: async (values) => Object.entries(values).forEach(([k, v]) => api.set(k, v))
+    });
+    const look = () => {
+      if (extensionHere()) return;
+      const on = api.enabled();
+      const state = {
+        ok: true,
+        connected: true,
+        player: null,
+        chain: null,
+        oc: null,
+        canLead: on && api.canLead() === true,
+        prefs: { tornSidebar: false, tornCrimes: false, tornCommand: on, tornWar: false }
+      };
+      ensureBars(state);
+      ensureCompose(state);
+    };
+    let pending = false;
+    const soon = () => {
+      if (pending) return;
+      pending = true;
+      setTimeout(() => {
+        pending = false;
+        look();
+      }, 250);
+    };
+    void readComposePrefs().then(() => {
+      new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
+      window.addEventListener("hashchange", soon);
+      setInterval(soon, 2e3);
+      soon();
+    });
+  }
+  return __toCommonJS(pages_exports);
+})();
+  // <<< Overseer pages
+
+  const LEADER_ACCESS_MS = 10 * 60_000; // how long the site's yes/no is trusted between pages
+  const LEADER_WAIT_MS = 6_000; // the script's own schedule poll usually answers first
+  let leaderAskedAt = 0;
+  let leaderStartedAt = 0;
+
+  const leaderExtensionHere = () => document.documentElement?.dataset?.overseerExtension != null;
+  const leaderSettingVisible = () => state.watch?.viewer?.can_lead === true || gmGet(STORE.leaderAccess, null)?.lead === true;
+
+  /** The site's answer, from the schedule poll or a recent ask; null = not known yet. */
+  function leaderAccess() {
+    const viewer = state.watch && state.watch.viewer;
+    if (viewer && typeof viewer.can_lead === "boolean") return viewer.can_lead;
+    const kept = gmGet(STORE.leaderAccess, null);
+    const age = kept ? Date.now() - Number(kept.at) : NaN;
+    if (kept && kept.k === keyTag(settings().tornKey) && age >= 0 && age < LEADER_ACCESS_MS) return kept.lead === true;
+    askLeaderAccess();
+    return null;
+  }
+
+  // A signup link replaces the schedule poll (token mode), so nothing else would ever say
+  // who this is. Ask once, a few seconds in, and not again for a minute if it fails.
+  function askLeaderAccess() {
+    const now = Date.now();
+    if (now - leaderStartedAt < LEADER_WAIT_MS || now - leaderAskedAt < 60_000 || !settings().tornKey) return;
+    leaderAskedAt = now;
+    ensureVerifiedSession()
+      .then(() => callFunction("chain-watch", { action: "get" }))
+      .then((res) => gmSet(STORE.leaderAccess, { k: keyTag(settings().tornKey), at: Date.now(), lead: res?.viewer?.can_lead === true }))
+      .catch(() => { /* the bars simply do not show */ });
+  }
+
+  function startLeaderPages() {
+    leaderStartedAt = Date.now();
+    try {
+      OverseerPages.start({
+        torn: (path) => tornFetch(path),
+        site: async (slug, body) => {
+          await ensureVerifiedSession();
+          return callFunction(slug, body);
+        },
+        canLead: leaderAccess,
+        enabled: () => readBool(STORE.leaderTools, true),
+        get: (key) => gmGet(`tocw_${key}`, undefined),
+        set: (key, value) => gmSet(`tocw_${key}`, value),
+        // Tagged with the key it was read with, so another account never sees it.
+        loadCache: () => {
+          const kept = leaderMemory || gmGet(STORE.leaderCache, null);
+          return kept && kept.k === keyTag(settings().tornKey) && kept.v ? kept.v : {};
+        },
+        saveCache: (v) => {
+          leaderMemory = { k: keyTag(settings().tornKey), v };
+          gmSet(STORE.leaderCache, leaderMemory);
+        },
+      });
+    } catch (error) {
+      console.error("[Torn Overseer Chain Watch] Command bar not started", error);
+    }
+  }
+  // Also kept in memory: Torn PDA's storage may not hold it at all.
+  let leaderMemory = null;
+
   function boot() {
     if (!document.body) {
       setTimeout(boot, 100);
@@ -7888,6 +10752,7 @@
     // strip on Torn's attack page.
     startWarWatch();
     startAttackBanner();
+    startLeaderPages();
   }
 
   // Surgical per-second update: refresh the drop-timer / "starts in" text without
@@ -7954,6 +10819,9 @@
     if (typeof module === "object" && module && module.exports) {
       module.exports = {
         state,
+        OverseerPages,
+        leaderAccess,
+        startLeaderPages,
         settings,
         gmGet,
         warPoll,
